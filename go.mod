@@ -3,6 +3,7 @@ module github.com/KusakabeSi/EtherGuard-VPN
 go 1.26.5
 
 require (
+	filippo.io/edwards25519 v1.2.0
 	github.com/KusakabeSi/go-cache v0.1.2
 	github.com/beevik/ntp v1.5.0
 	github.com/golang-jwt/jwt v3.2.2+incompatible
