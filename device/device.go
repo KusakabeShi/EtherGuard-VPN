@@ -564,12 +564,36 @@ func RandomPSK() (pk NoisePresharedKey) {
 }
 
 func (device *Device) GetConnurl(v mtypes.Vertex) string {
-	if peer, has := device.peers.IDMap[v]; has {
-		if peer.endpoint != nil {
-			return peer.endpoint.DstToString()
-		}
+	device.peers.RLock()
+	peer := device.peers.IDMap[v]
+	device.peers.RUnlock()
+	if peer == nil {
+		return ""
 	}
-	return ""
+	return peer.GetEndpointDstStr()
+}
+
+// edgePeers returns a snapshot of all peers except supernodes.
+// Iterate over the snapshot when the loop body can't hold device.peers.
+func (device *Device) edgePeers() []*Peer {
+	device.peers.RLock()
+	defer device.peers.RUnlock()
+	peers := make([]*Peer, 0, len(device.peers.IDMap))
+	for _, peer := range device.peers.IDMap {
+		peers = append(peers, peer)
+	}
+	return peers
+}
+
+// allPeers returns a snapshot of all peers, including supernodes.
+func (device *Device) allPeers() []*Peer {
+	device.peers.RLock()
+	defer device.peers.RUnlock()
+	peers := make([]*Peer, 0, len(device.peers.keyMap))
+	for _, peer := range device.peers.keyMap {
+		peers = append(peers, peer)
+	}
+	return peers
 }
 
 func (device *Device) RemovePeerByID(id mtypes.Vertex) {
