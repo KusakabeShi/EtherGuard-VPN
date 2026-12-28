@@ -30,7 +30,6 @@ DynamicRoute:
   PeerAliveTimeout: 70
   TimeoutCheckInterval: 20
   ConnNextTry: 5
-  DupCheckTimeout: 40
   AdditionalCost: 10
   DampingFilterRadius: 4
   SaveNewPeers: true
@@ -46,7 +45,7 @@ DynamicRoute:
     SuperNodeInfoTimeout: 50
   P2P:
     UseP2P: false
-    SendPeerInterval: 20
+    TrustMode: any_joined
     GraphRecalculateSetting:
       StaticMode: false
       ManualLatency: {}

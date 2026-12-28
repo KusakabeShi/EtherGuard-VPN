@@ -8,7 +8,6 @@ package device
 import (
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"os"
 
 	"github.com/google/gopacket"
@@ -76,14 +75,8 @@ func (device *Device) BoardcastPacket(skip_list map[mtypes.Vertex]bool, usage pa
 }
 
 // SpreadPacket sends a packet to all peers no matter if they are alive.
-func (device *Device) SpreadPacket(skip_list map[mtypes.Vertex]bool, usage path.Usage, ttl uint8, packet []byte) {
+func (device *Device) SpreadPacket(usage path.Usage, ttl uint8, packet []byte) {
 	for _, peer_out := range device.edgePeers() {
-		if skip_list[peer_out.ID] {
-			if device.LogLevel.LogTransit {
-				fmt.Printf("Transit: Skipped Spread Packet packet Me:%v To:%d  TTL:%v\n", device.ID, peer_out.ID, ttl)
-			}
-			continue
-		}
 		device.SendPacket(peer_out, usage, ttl, packet)
 	}
 }
@@ -112,16 +105,6 @@ func (device *Device) Send2Super(usage path.Usage, ttl uint8, packet []byte) {
 			device.SendPacket(peer_out, usage, ttl, packet)
 		}
 	}
-}
-
-// CheckNoDup returns false if it has seen the same packet recently.
-func (device *Device) CheckNoDup(packet []byte) bool {
-	sum := crc32.Checksum(packet, crc32.MakeTable(crc32.Castagnoli))
-	device.dupLock.Lock() // copies may arrive at the same time
-	defer device.dupLock.Unlock()
-	_, ok := device.DupData.Load(sum)
-	device.DupData.Set(sum, true)
-	return !ok
 }
 
 // routineReadFromTAP sends the frames of the local interface.

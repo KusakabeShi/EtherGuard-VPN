@@ -13,7 +13,7 @@ type Vertex uint16
 
 const (
 	NodeID_Broadcast Vertex = math.MaxUint16 - iota // Normal boardcast, boardcast with route table
-	NodeID_Spread    Vertex = math.MaxUint16 - iota // p2p mode: boardcast to every know peer and prevent dup. super mode: send to supernode
+	NodeID_Spread    Vertex = math.MaxUint16 - iota // all peers, never forwarded
 	NodeID_SuperNode Vertex = math.MaxUint16 - iota
 	NodeID_Invalid   Vertex = math.MaxUint16 - iota
 	NodeID_Special   Vertex = NodeID_Invalid
@@ -140,7 +140,6 @@ type DynamicRouteInfo struct {
 	PeerAliveTimeout     float64   `yaml:"PeerAliveTimeout"`
 	TimeoutCheckInterval float64   `yaml:"TimeoutCheckInterval"`
 	ConnNextTry          float64   `yaml:"ConnNextTry"`
-	DupCheckTimeout      float64   `yaml:"DupCheckTimeout"`
 	AdditionalCost       float64   `yaml:"AdditionalCost"`
 	DampingFilterRadius  uint64    `yaml:"DampingFilterRadius"`
 	SaveNewPeers         bool      `yaml:"SaveNewPeers"`
@@ -170,9 +169,15 @@ type SuperInfo struct {
 	SuperNodeInfoTimeout float64  `yaml:"SuperNodeInfoTimeout"`
 }
 
+const (
+	TrustAnyJoined  = "any_joined"  // connect with every node that has a connection with a known node
+	TrustListedOnly = "listed_only" // connect only with nodes in the config
+)
+
 type P2PInfo struct {
 	UseP2P                  bool                    `yaml:"UseP2P"`
-	SendPeerInterval        float64                 `yaml:"SendPeerInterval"`
+	TrustMode               string                  `yaml:"TrustMode"`      // TrustAnyJoined (default) or TrustListedOnly
+	AcceptUnlisted          bool                    `yaml:"AcceptUnlisted"` // TrustListedOnly: accept what listed nodes forward from others
 	GraphRecalculateSetting GraphRecalculateSetting `yaml:"GraphRecalculateSetting"`
 }
 

@@ -7,6 +7,7 @@ package mtypes
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"runtime"
 	"sort"
@@ -129,4 +130,20 @@ func (t EndpointTable) ByUplink() (map[conn.UplinkID]string, error) {
 		}
 	}
 	return ret, nil
+}
+
+// Set stores the endpoint of an uplink.
+func (t *EndpointTable) Set(id conn.UplinkID, url string) {
+	table := &t.V4
+	if id.IsIPv6() {
+		table = &t.V6
+	}
+	if *table == nil {
+		*table = make(map[uint8]string)
+	}
+	(*table)[id.ISP()] = url
+}
+
+func (t EndpointTable) Clone() EndpointTable {
+	return EndpointTable{V4: maps.Clone(t.V4), V6: maps.Clone(t.V6)}
 }

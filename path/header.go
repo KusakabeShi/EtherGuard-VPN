@@ -26,13 +26,12 @@ const (
 	ServerUpdate //Comes from server
 
 	PingPacket //Comes from other peer
-	PongPacket //Send to everyone, include server
-	QueryPeer
-	BroadcastPeer
+	PongPacket //Send to server
+	LinkState  //P2P mode, never forwarded
 )
 
 func (v Usage) IsValid_EgType() bool {
-	if v >= NormalPacket && v <= BroadcastPeer {
+	if v >= NormalPacket && v <= LinkState {
 		return true
 	}
 	return false
@@ -50,10 +49,8 @@ func (v Usage) ToString() string {
 		return "PingPacket"
 	case PongPacket:
 		return "PongPacket"
-	case QueryPeer:
-		return "QueryPeer"
-	case BroadcastPeer:
-		return "BroadcastPeer"
+	case LinkState:
+		return "LinkState"
 	default:
 		return fmt.Sprintf("Unknown:%d", uint8(v))
 	}
@@ -73,9 +70,7 @@ func (v Usage) IsControl() bool {
 		return true
 	case PongPacket:
 		return true
-	case QueryPeer:
-		return true
-	case BroadcastPeer:
+	case LinkState:
 		return true
 	default:
 		return false
@@ -106,11 +101,7 @@ func (v Usage) IsControl_Edge2Edge() bool {
 	switch v {
 	case PingPacket:
 		return true
-	case PongPacket:
-		return true
-	case QueryPeer:
-		return true
-	case BroadcastPeer:
+	case LinkState:
 		return true
 	default:
 		return false

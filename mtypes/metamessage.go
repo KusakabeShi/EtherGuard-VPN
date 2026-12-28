@@ -142,41 +142,6 @@ func ParsePongMsg(bin []byte) (StructPlace PongMsg, err error) {
 	return
 }
 
-type QueryPeerMsg struct {
-	Request_ID uint32
-}
-
-func (c *QueryPeerMsg) ToString() string {
-	return "QueryPeerMsg Request_ID:" + strconv.Itoa(int(c.Request_ID))
-}
-
-func ParseQueryPeerMsg(bin []byte) (StructPlace QueryPeerMsg, err error) {
-	var b bytes.Buffer
-	b.Write(bin)
-	d := gob.NewDecoder(&b)
-	err = d.Decode(&StructPlace)
-	return
-}
-
-type BoardcastPeerMsg struct {
-	Request_ID uint32
-	NodeID     Vertex
-	PubKey     [32]byte
-	ConnURL    string
-}
-
-func (c *BoardcastPeerMsg) ToString() string {
-	return "BoardcastPeerMsg Request_ID:" + strconv.Itoa(int(c.Request_ID)) + " NodeID:" + c.NodeID.ToString() + " ConnURL:" + c.ConnURL
-}
-
-func ParseBoardcastPeerMsg(bin []byte) (StructPlace BoardcastPeerMsg, err error) {
-	var b bytes.Buffer
-	b.Write(bin)
-	d := gob.NewDecoder(&b)
-	err = d.Decode(&StructPlace)
-	return
-}
-
 type API_report_peerinfo struct {
 	Pongs    []PongMsg
 	LocalV4s map[string]float64

@@ -29,11 +29,10 @@ LogLevel:
   LogInternal: true
   LogNTP: true
 DynamicRoute:
-  SendPingInterval: 16
-  PeerAliveTimeout: 70
+  SendPingInterval: 5
+  PeerAliveTimeout: 20
   TimeoutCheckInterval: 20
   ConnNextTry: 5
-  DupCheckTimeout: 40
   AdditionalCost: 1000
   DampingFilterRadius: 4
   SaveNewPeers: false
@@ -50,11 +49,11 @@ DynamicRoute:
     SuperNodeInfoTimeout: 50
   P2P:
     UseP2P: true
-    SendPeerInterval: 20
+    TrustMode: any_joined
     GraphRecalculateSetting:
       StaticMode: false
       ManualLatency: {}
-      JitterTolerance: 50
+      JitterTolerance: 5
       JitterToleranceMultiplier: 1.1
       TimeoutCheckInterval: 5
       RecalculateCoolDown: 5

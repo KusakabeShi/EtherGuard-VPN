@@ -3,133 +3,147 @@ package path
 import (
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/KusakabeSi/EtherGuard-VPN/mtypes"
-	orderedmap "github.com/KusakabeSi/EtherGuard-VPN/orderdmap"
 	"github.com/beevik/ntp"
 )
 
-var forever = time.Hour * 99999
+const (
+	ntpMinInterval = 64 * time.Second
+	// A smaller correction means that the clock is stable, so it is checked less often.
+	ntpStable = 5 * time.Millisecond
+	// Small corrections are spread over time, as one-way latencies are only comparable if the
+	// clocks don't jump. Larger ones are only necessary after a suspend.
+	ntpMaxSlew = 100 * time.Millisecond
+	ntpSlewPPM = 500
+)
 
-func (g *IG) InitNTP() {
-	g.ntp_init_t = time.Now()
-	if g.ntp_info.UseNTP {
-		if len(g.ntp_info.Servers) == 0 {
-			g.ntp_info.UseNTP = false
-			return
+// ntpClock is a clock which isn't affected by changes of the system time.
+type ntpClock struct {
+	info     mtypes.NTPInfo
+	log      bool
+	start    time.Time
+	interval time.Duration
+
+	mu     sync.Mutex
+	synced bool
+	offset time.Duration // from the monotonic clock
+	rest   time.Duration // part of offset which wasn't applied at the time since
+	since  time.Time
+}
+
+func newNTPClock(info mtypes.NTPInfo, log bool) *ntpClock {
+	c := &ntpClock{info: info, log: log, start: time.Now(), interval: ntpMinInterval}
+	if !info.UseNTP || len(info.Servers) == 0 {
+		c.logf("NTP sync disabled")
+		return c
+	}
+	servers := c.sync(info.Servers)
+	go func() {
+		for {
+			time.Sleep(c.interval)
+			best := servers
+			if info.MaxServerUse > 0 && len(best) > info.MaxServerUse {
+				best = best[:info.MaxServerUse]
+			}
+			if c.sync(best) == nil { // all failed
+				servers = info.Servers
+			}
 		}
-		g.ntp_servers = *orderedmap.New()
-		for _, url := range g.ntp_info.Servers {
-			g.ntp_servers.Set(url, ntp.Response{
-				RTT: forever,
-			})
-		}
-		g.SyncTimeMultiple(-1)
-		go g.RoutineSyncTime()
-	} else {
-		if g.loglevel.LogNTP {
-			fmt.Println("NTP: NTP sync disabled")
-		}
+	}()
+	return c
+}
+
+func (c *ntpClock) logf(format string, args ...any) {
+	if c.log {
+		fmt.Printf("NTP: "+format+"\n", args...)
 	}
 }
 
-func (g *IG) RoutineSyncTime() {
-	if !g.ntp_info.UseNTP {
-		return
-	}
-	for {
-		g.SyncTimeMultiple(g.ntp_info.MaxServerUse)
-		time.Sleep(mtypes.S2TD(g.ntp_info.SyncTimeInterval))
-	}
+func (c *ntpClock) monotonic(now time.Time) time.Time {
+	return c.start.Round(0).Add(now.Sub(c.start))
 }
 
-type ByDuration []time.Duration
-
-func (a ByDuration) Len() int           { return len(a) }
-func (a ByDuration) Swap(i, j int)      { a[i], a[j] = a[j], a[i] }
-func (a ByDuration) Less(i, j int) bool { return a[i] < a[j] }
-
-func (g *IG) SyncTimeMultiple(count int) {
-	var url2sync []string
-	if count < 0 {
-		count = len(g.ntp_servers.Keys())
-	}
-	if count > len(g.ntp_servers.Keys()) {
-		count = len(g.ntp_servers.Keys())
-	}
-	for index, url := range g.ntp_servers.Keys() {
-		if index < count {
-			url2sync = append(url2sync, url)
-		} else {
-			break
-		}
-	}
-	for _, url := range url2sync {
-		g.ntp_wg.Add(1)
-		go g.SyncTime(url, mtypes.S2TD(g.ntp_info.NTPTimeout))
-	}
-	g.ntp_wg.Wait()
-	g.ntp_servers.Sort(func(a *orderedmap.Pair, b *orderedmap.Pair) bool {
-		return a.Value().(ntp.Response).RTT < b.Value().(ntp.Response).RTT
-	})
-	results := make([]time.Duration, 0, count)
-	for index, url := range g.ntp_servers.Keys() {
-		val, has := g.ntp_servers.Get(url)
-		if !has {
-			continue
-		}
-		if index >= count {
-			break
-		}
-		result := val.(ntp.Response)
-		if result.RTT < forever {
-			results = append(results, result.ClockOffset)
-		}
-	}
-	if g.loglevel.LogNTP {
-		fmt.Println("NTP: All done")
-	}
-	sort.Sort(ByDuration(results))
-	if len(results) > 3 {
-		results = results[1 : len(results)-1]
-	}
-	var totaltime time.Duration
-	for _, result := range results {
-		totaltime += result
-	}
-	if len(results) > 0 {
-		avgtime := totaltime / time.Duration(len(results))
-		if g.loglevel.LogNTP {
-			fmt.Println("NTP: Arvage offset: " + avgtime.String())
-		}
-		g.ntp_offset = avgtime
-	} else {
-		if g.loglevel.LogNTP {
-			fmt.Println("NTP: All server failed, skip sync")
-		}
-	}
-
+func (c *ntpClock) now() time.Time {
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.monotonic(now).Add(c.offset - c.remaining(now))
 }
 
-func (g *IG) SyncTime(url string, timeout time.Duration) {
-	if g.loglevel.LogNTP {
-		fmt.Println("NTP: Starting syncing with NTP server :" + url)
+// remaining returns the part of offset which isn't applied yet.
+func (c *ntpClock) remaining(now time.Time) time.Duration {
+	done := now.Sub(c.since) * ntpSlewPPM / 1e6
+	if c.rest > 0 {
+		return max(c.rest-done, 0)
 	}
-	options := ntp.QueryOptions{Timeout: timeout}
-	response, err := ntp.QueryWithOptions(url, options)
-	if err == nil {
-		if g.loglevel.LogNTP {
-			fmt.Println("NTP:  NTP server :" + url + "\tResult:" + response.ClockOffset.String() + " RTT:" + response.RTT.String())
+	return min(c.rest+done, 0)
+}
+
+func (c *ntpClock) set(offset time.Duration, now time.Time) (correction time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	correction = offset - (c.offset - c.remaining(now))
+	c.rest = correction
+	if !c.synced || correction.Abs() > ntpMaxSlew {
+		c.rest = 0
+	}
+	c.synced, c.offset, c.since = true, offset, now
+	return
+}
+
+// sync asks the servers. It returns those which answered, the nearest first.
+func (c *ntpClock) sync(servers []string) (answered []string) {
+	type result struct {
+		server      string
+		offset, rtt time.Duration
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var results []result
+	for _, server := range servers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := ntp.QueryWithOptions(server, ntp.QueryOptions{Timeout: mtypes.S2TD(c.info.NTPTimeout)})
+			if err == nil {
+				err = r.Validate()
+			}
+			if err != nil {
+				c.logf("server %v failed: %v", server, err)
+				return
+			}
+			now := time.Now()
+			offset := r.ClockOffset + now.Round(0).Sub(c.monotonic(now)) // the library uses the system time
+			c.logf("server %v offset %v RTT %v", server, offset, r.RTT)
+			mu.Lock()
+			defer mu.Unlock()
+			results = append(results, result{server, offset, r.RTT})
+		}()
+	}
+	wg.Wait()
+	if len(results) == 0 {
+		c.logf("all servers failed")
+		return nil
+	}
+	sort.Slice(results, func(i, j int) bool { return results[i].rtt < results[j].rtt })
+	var offsets []time.Duration
+	for i, r := range results {
+		answered = append(answered, r.server)
+		if c.info.MaxServerUse <= 0 || i < c.info.MaxServerUse {
+			offsets = append(offsets, r.offset)
 		}
-		g.ntp_servers.Set(url, *response)
+	}
+	sort.Slice(offsets, func(i, j int) bool { return offsets[i] < offsets[j] })
+	correction := c.set(offsets[len(offsets)/2], time.Now())
+	if correction.Abs() < ntpStable {
+		c.interval *= 2
 	} else {
-		if g.loglevel.LogNTP {
-			fmt.Println("NTP:  NTP server :" + url + "\tFailed :" + err.Error())
-		}
-		g.ntp_servers.Set(url, ntp.Response{
-			RTT: forever + time.Since(g.ntp_init_t),
-		})
+		c.interval /= 2
 	}
-	g.ntp_wg.Done()
+	c.interval = max(min(c.interval, mtypes.S2TD(c.info.SyncTimeInterval)), ntpMinInterval)
+	c.logf("corrected by %v, next sync in %v", correction, c.interval)
+	return answered
 }

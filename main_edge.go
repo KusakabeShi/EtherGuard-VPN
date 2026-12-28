@@ -111,7 +111,8 @@ func Edge(configPath string, useUAPI bool, printExample bool) (err error) {
 	////////////////////////////////////////////////////
 	// Config
 	if !econfig.DynamicRoute.P2P.UseP2P && !econfig.DynamicRoute.SuperNode.UseSuperNode {
-		econfig.LogLevel.LogNTP = false // NTP in static mode is useless
+		econfig.DynamicRoute.NTPConfig.UseNTP = false // NTP in static mode is useless
+		econfig.LogLevel.LogNTP = false
 	}
 	graph, err := path.NewGraph(3, false, econfig.DynamicRoute.P2P.GraphRecalculateSetting, econfig.DynamicRoute.NTPConfig, econfig.LogLevel)
 	if err != nil {
@@ -124,11 +125,11 @@ func Edge(configPath string, useUAPI bool, printExample bool) (err error) {
 	if err != nil {
 		return err
 	}
-	if econfig.DynamicRoute.P2P.UseP2P || econfig.DynamicRoute.SuperNode.UseSuperNode {
+	if econfig.DynamicRoute.SuperNode.UseSuperNode {
 		for _, u := range uplinks {
 			if u.ID.ISP() != 1 {
 				// The other nodes would learn the address, but not the ISP number.
-				return fmt.Errorf("uplink %v: only ISP 1 is supported in super and P2P mode", u.ID)
+				return fmt.Errorf("uplink %v: only ISP 1 is supported in super mode", u.ID)
 			}
 		}
 	}

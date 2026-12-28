@@ -15,11 +15,11 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/KusakabeSi/EtherGuard-VPN/conn"
+	"github.com/KusakabeSi/EtherGuard-VPN/linkstate"
 	"github.com/KusakabeSi/EtherGuard-VPN/mtypes"
 	"github.com/KusakabeSi/EtherGuard-VPN/path"
 	"github.com/KusakabeSi/EtherGuard-VPN/tap"
@@ -58,23 +58,9 @@ func (device *Device) process_received(msg_type path.Usage, peer *Peer, body []b
 			} else {
 				return err
 			}
-		case path.PongPacket:
-			if content, err := mtypes.ParsePongMsg(body); err == nil {
-				return device.process_pong(peer, content)
-			} else {
-				return err
-			}
-		case path.QueryPeer:
-			if content, err := mtypes.ParseQueryPeerMsg(body); err == nil {
-				return device.process_RequestPeerMsg(content)
-			} else {
-				return err
-			}
-		case path.BroadcastPeer:
-			if content, err := mtypes.ParseBoardcastPeerMsg(body); err == nil {
-				return device.process_BoardcastPeerMsg(peer, content)
-			} else {
-				return err
+		case path.LinkState:
+			if device.p2p != nil {
+				return device.p2p.receive(peer, body)
 			}
 		default:
 			err = errors.New("not a valid msg_type")
@@ -105,16 +91,8 @@ func (device *Device) sprint_received(msg_type path.Usage, body []byte) string {
 			return content.ToString()
 		}
 		return "PongPacketMsg: Parse failed"
-	case path.QueryPeer:
-		if content, err := mtypes.ParseQueryPeerMsg(body); err == nil {
-			return content.ToString()
-		}
-		return "QueryPeerMsg: Parse failed"
-	case path.BroadcastPeer:
-		if content, err := mtypes.ParseBoardcastPeerMsg(body); err == nil {
-			return content.ToString()
-		}
-		return "BoardcastPeerMsg: Parse failed"
+	case path.LinkState:
+		return linkstate.Describe(body)
 	default:
 		return "UnknownMsg: Not a valid msg_type"
 	}
@@ -149,13 +127,12 @@ func (device *Device) SendPing(peer *Peer, times int, replies int, interval floa
 }
 
 func compareVersion(v1 string, v2 string) bool {
-	if strings.Contains(v1, "-") {
-		v1 = strings.Split(v1, "-")[0]
+	a, ok1 := mtypes.ParseVersion(v1)
+	b, ok2 := mtypes.ParseVersion(v2)
+	if !ok1 || !ok2 {
+		return v1 == v2
 	}
-	if strings.Contains(v2, "-") {
-		v2 = strings.Split(v2, "-")[0]
-	}
-	return v1 == v2
+	return a == b
 }
 
 func (device *Device) server_process_RegisterMsg(peer *Peer, content mtypes.RegisterMsg) error {
@@ -214,9 +191,6 @@ func (device *Device) process_ping(peer *Peer, content mtypes.PingMsg) error {
 		TimeToAlive:    device.EdgeConfig.DynamicRoute.PeerAliveTimeout,
 		AdditionalCost: device.EdgeConfig.DynamicRoute.AdditionalCost,
 	}
-	if device.EdgeConfig.DynamicRoute.P2P.UseP2P && time.Now().After(device.graph.NhTableExpire) {
-		device.graph.UpdateLatencyMulti([]mtypes.PongMsg{PongMSG}, true, false)
-	}
 	body, err := mtypes.GetByte(&PongMSG)
 	if err != nil {
 		return err
@@ -229,35 +203,7 @@ func (device *Device) process_ping(peer *Peer, content mtypes.PingMsg) error {
 		header.SetDst(mtypes.NodeID_SuperNode)
 		device.Send2Super(path.PongPacket, 0, buf)
 	}
-	if device.EdgeConfig.DynamicRoute.P2P.UseP2P {
-		header.SetDst(mtypes.NodeID_Spread)
-		device.SpreadPacket(make(map[mtypes.Vertex]bool), path.PongPacket, device.EdgeConfig.DefaultTTL, buf)
-	}
 	go device.SendPing(peer, content.RequestReply, 0, 3)
-	return nil
-}
-
-func (device *Device) process_pong(peer *Peer, content mtypes.PongMsg) error {
-	if device.EdgeConfig.DynamicRoute.P2P.UseP2P {
-		if time.Now().After(device.graph.NhTableExpire) {
-			device.graph.UpdateLatency(content.Src_nodeID, content.Dst_nodeID, content.Timediff, device.EdgeConfig.DynamicRoute.PeerAliveTimeout, content.AdditionalCost, true, false)
-		}
-		if !peer.AskedForNeighbor.Load() {
-			QueryPeerMsg := mtypes.QueryPeerMsg{
-				Request_ID: uint32(device.ID),
-			}
-			body, err := mtypes.GetByte(&QueryPeerMsg)
-			if err != nil {
-				return err
-			}
-			buf := make([]byte, path.EgHeaderLen+len(body))
-			header, _ := path.NewEgHeader(buf[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
-			header.SetSrc(device.ID)
-			header.SetDst(mtypes.NodeID_Spread)
-			copy(buf[path.EgHeaderLen:], body)
-			device.SendPacket(peer, path.QueryPeer, device.EdgeConfig.DefaultTTL, buf)
-		}
-	}
 	return nil
 }
 
@@ -388,7 +334,7 @@ func (device *Device) process_UpdateNhTableMsg(peer *Peer, State_hash string) er
 			if device.LogLevel.LogControl {
 				fmt.Println("Control: Same Hash, skip download nhTable")
 			}
-			device.graph.NhTableExpire = time.Now().Add(device.graph.SuperNodeInfoTimeout)
+			device.graph.RenewNHTable()
 			return nil
 		}
 		var NhTable mtypes.NextHopTable
@@ -444,7 +390,7 @@ func (device *Device) process_UpdateSuperParamsMsg(peer *Peer, State_hash string
 			if device.LogLevel.LogControl {
 				fmt.Println("Control: Same Hash, skip download SuperParams")
 			}
-			device.graph.NhTableExpire = time.Now().Add(device.graph.SuperNodeInfoTimeout)
+			device.graph.RenewNHTable()
 			return nil
 		}
 		var SuperParams mtypes.API_SuperParams
@@ -545,73 +491,8 @@ func (device *Device) process_ServerUpdateMsg(peer *Peer, content mtypes.ServerU
 	return nil
 }
 
-func (device *Device) process_RequestPeerMsg(content mtypes.QueryPeerMsg) error { //Send all my peers to all my peers
-	if device.EdgeConfig.DynamicRoute.P2P.UseP2P {
-		for _, peer := range device.edgePeers() {
-			if !peer.IsPeerAlive() {
-				// peer died, skip
-				continue
-			}
-			response := mtypes.BoardcastPeerMsg{
-				Request_ID: content.Request_ID,
-				NodeID:     peer.ID,
-				PubKey:     peer.PublicKey,
-				ConnURL:    peer.GetEndpointDstStr(),
-			}
-			body, err := mtypes.GetByte(response)
-			if err != nil {
-				device.log.Errorf("Failed to encode BoardcastPeerMsg: %v", err)
-				continue
-			}
-			buf := make([]byte, path.EgHeaderLen+len(body))
-			header, _ := path.NewEgHeader(buf[0:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
-			header.SetDst(mtypes.NodeID_Spread)
-			header.SetSrc(device.ID)
-			copy(buf[path.EgHeaderLen:], body)
-			device.SpreadPacket(make(map[mtypes.Vertex]bool), path.BroadcastPeer, device.EdgeConfig.DefaultTTL, buf)
-		}
-	}
-	return nil
-}
-
-func (device *Device) process_BoardcastPeerMsg(peer *Peer, content mtypes.BoardcastPeerMsg) (err error) {
-	if device.EdgeConfig.DynamicRoute.P2P.UseP2P {
-		var pk NoisePublicKey
-		if content.Request_ID == uint32(device.ID) {
-			peer.AskedForNeighbor.Store(true)
-		}
-		if content.PubKey == device.publicKey {
-			return nil
-		}
-		copy(pk[:], content.PubKey[:])
-		thepeer := device.LookupPeer(pk)
-		if thepeer == nil { //not exist in local
-			if device.LogLevel.LogControl {
-				fmt.Println("Control: Add new peer to local ID:" + content.NodeID.ToString() + " PubKey:" + pk.ToString())
-			}
-			if device.graph.Weight(device.ID, content.NodeID, false) == mtypes.Infinity { // add node to graph
-				device.graph.UpdateLatency(device.ID, content.NodeID, mtypes.Infinity, 0, device.EdgeConfig.DynamicRoute.AdditionalCost, true, false)
-			}
-			if device.graph.Weight(content.NodeID, device.ID, false) == mtypes.Infinity { // add node to graph
-				device.graph.UpdateLatency(content.NodeID, device.ID, mtypes.Infinity, 0, device.EdgeConfig.DynamicRoute.AdditionalCost, true, false)
-			}
-			thepeer, err = device.NewPeer(pk, content.NodeID, false, 0)
-			if err != nil {
-				return err
-			}
-		}
-		if !thepeer.IsPeerAlive() {
-			//Peer died, try to switch to this new endpoint
-			thepeer.endpoint_trylist.UpdateP2P(content.ConnURL) //another gorouting will process it
-			device.event_tryendpoint <- struct{}{}
-		}
-
-	}
-	return nil
-}
-
 func (device *Device) RoutineTryReceivedEndpoint() {
-	if !(device.EdgeConfig.DynamicRoute.P2P.UseP2P || device.EdgeConfig.DynamicRoute.SuperNode.UseSuperNode) {
+	if !device.EdgeConfig.DynamicRoute.SuperNode.UseSuperNode {
 		return
 	}
 	timeout := mtypes.S2TD(device.EdgeConfig.DynamicRoute.ConnNextTry)
@@ -665,7 +546,7 @@ func (device *Device) RoutineTryReceivedEndpoint() {
 }
 
 func (device *Device) RoutineDetectOfflineAndTryNextEndpoint() {
-	if !(device.EdgeConfig.DynamicRoute.P2P.UseP2P || device.EdgeConfig.DynamicRoute.SuperNode.UseSuperNode) {
+	if !device.EdgeConfig.DynamicRoute.SuperNode.UseSuperNode {
 		return
 	}
 	if device.EdgeConfig.DynamicRoute.TimeoutCheckInterval == 0 {
@@ -679,7 +560,7 @@ func (device *Device) RoutineDetectOfflineAndTryNextEndpoint() {
 }
 
 func (device *Device) RoutineSendPing(startchan chan struct{}) {
-	if !(device.EdgeConfig.DynamicRoute.P2P.UseP2P || device.EdgeConfig.DynamicRoute.SuperNode.UseSuperNode) {
+	if !device.EdgeConfig.DynamicRoute.SuperNode.UseSuperNode {
 		return
 	}
 	var waitchan <-chan time.Time
@@ -701,7 +582,7 @@ func (device *Device) RoutineSendPing(startchan chan struct{}) {
 		case <-waitchan:
 		}
 		packet, usage, ttl, _ := device.GeneratePingPacket(device.ID, 0)
-		device.SpreadPacket(make(map[mtypes.Vertex]bool), usage, ttl, packet)
+		device.SpreadPacket(usage, ttl, packet)
 	}
 }
 
@@ -874,36 +755,6 @@ func (device *Device) RoutinePostPeerInfo(startchan <-chan struct{}) {
 			}
 			resp.Body.Close()
 		}
-	}
-}
-
-func (device *Device) RoutineRecalculateNhTable() {
-	if device.graph.TimeoutCheckInterval == 0 {
-		return
-	}
-
-	if !device.EdgeConfig.DynamicRoute.P2P.UseP2P {
-		return
-	}
-	for {
-		if time.Now().After(device.graph.NhTableExpire) {
-			device.graph.RecalculateNhTable(false)
-		}
-		time.Sleep(device.graph.TimeoutCheckInterval)
-	}
-
-}
-
-func (device *Device) RoutineSpreadAllMyNeighbor() {
-	if !device.EdgeConfig.DynamicRoute.P2P.UseP2P {
-		return
-	}
-	timeout := mtypes.S2TD(device.EdgeConfig.DynamicRoute.P2P.SendPeerInterval)
-	for {
-		device.process_RequestPeerMsg(mtypes.QueryPeerMsg{
-			Request_ID: uint32(mtypes.NodeID_Broadcast),
-		})
-		time.Sleep(timeout)
 	}
 }
 

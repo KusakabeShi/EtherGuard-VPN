@@ -10,12 +10,11 @@ import (
 	"time"
 
 	"github.com/KusakabeSi/EtherGuard-VPN/mtypes"
-	orderedmap "github.com/KusakabeSi/EtherGuard-VPN/orderdmap"
 	yaml "gopkg.in/yaml.v2"
 )
 
 func (g *IG) GetCurrentTime() time.Time {
-	return time.Now().Add(g.ntp_offset).Round(0)
+	return g.clock.now()
 }
 
 type Latency struct {
@@ -45,15 +44,12 @@ type IG struct {
 	dlTable_noAC         mtypes.DistTable
 	nhTable              mtypes.NextHopTable
 	changed              bool
-	NhTableExpire        time.Time
+	nhTableExpire        time.Time
+	superTable           mtypes.NextHopTable // the last one from the supernode
 	IsSuperMode          bool
 	loglevel             mtypes.LoggerInfo
 
-	ntp_wg      sync.WaitGroup
-	ntp_info    mtypes.NTPInfo
-	ntp_init_t  time.Time
-	ntp_offset  time.Duration
-	ntp_servers orderedmap.OrderedMap // serverurl:lentancy
+	clock *ntpClock
 }
 
 func NewGraph(num_node int, IsSuperMode bool, theconfig mtypes.GraphRecalculateSetting, ntpinfo mtypes.NTPInfo, loglevel mtypes.LoggerInfo) (*IG, error) {
@@ -62,13 +58,12 @@ func NewGraph(num_node int, IsSuperMode bool, theconfig mtypes.GraphRecalculateS
 		gsetting:             theconfig,
 		RecalculateCoolDown:  mtypes.S2TD(theconfig.RecalculateCoolDown),
 		TimeoutCheckInterval: mtypes.S2TD(theconfig.TimeoutCheckInterval),
-		ntp_info:             ntpinfo,
+		clock:                newNTPClock(ntpinfo, loglevel.LogNTP),
 	}
 	g.Vert = make(map[mtypes.Vertex]bool, num_node)
 	g.edges = make(map[mtypes.Vertex]map[mtypes.Vertex]*Latency, num_node)
 	g.IsSuperMode = IsSuperMode
 	g.loglevel = loglevel
-	g.InitNTP()
 	return &g, nil
 }
 
@@ -454,12 +449,39 @@ func (g *IG) SetNHTable(nh mtypes.NextHopTable) { // set nhTable from supernode
 	g.edgelock.Lock()
 	defer g.edgelock.Unlock()
 	g.nhTable = nh
+	g.superTable = nh
 	g.changed = true
-	g.NhTableExpire = time.Now().Add(g.SuperNodeInfoTimeout)
+	g.nhTableExpire = time.Now().Add(g.SuperNodeInfoTimeout)
+}
+
+// RenewNHTable is called if the supernode still has the same table. It replaces the routes of P2P mode.
+func (g *IG) RenewNHTable() {
+	g.edgelock.Lock()
+	defer g.edgelock.Unlock()
+	if g.superTable != nil {
+		g.nhTable = g.superTable
+		g.nhTableExpire = time.Now().Add(g.SuperNodeInfoTimeout)
+	}
+}
+
+// HasSuperRoutes reports whether the table from the supernode is still valid.
+func (g *IG) HasSuperRoutes() bool {
+	g.edgelock.RLock()
+	defer g.edgelock.RUnlock()
+	return time.Now().Before(g.nhTableExpire)
+}
+
+// SetP2PRoutes sets the table unless there is a valid one from a supernode.
+func (g *IG) SetP2PRoutes(nh mtypes.NextHopTable) {
+	g.edgelock.Lock()
+	defer g.edgelock.Unlock()
+	if !g.gsetting.StaticMode && time.Now().After(g.nhTableExpire) {
+		g.nhTable = nh
+	}
 }
 
 func (g *IG) GetNHTable(recalculate bool) mtypes.NextHopTable {
-	if recalculate && time.Now().After(g.NhTableExpire) {
+	if recalculate && !g.HasSuperRoutes() {
 		g.RecalculateNhTable(false)
 	}
 	return g.nhTable

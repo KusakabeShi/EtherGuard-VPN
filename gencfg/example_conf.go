@@ -61,7 +61,6 @@ func GetExampleEdgeConf(templatePath string, getDemo bool) (mtypes.EdgeConfig, e
 		DynamicRoute: mtypes.DynamicRouteInfo{
 			SendPingInterval:     16,
 			PeerAliveTimeout:     70,
-			DupCheckTimeout:      40,
 			TimeoutCheckInterval: 20,
 			ConnNextTry:          5,
 			AdditionalCost:       10,
@@ -80,8 +79,8 @@ func GetExampleEdgeConf(templatePath string, getDemo bool) (mtypes.EdgeConfig, e
 				AdditionalLocalIP:    []string{"11.11.11.11:11111"},
 			},
 			P2P: mtypes.P2PInfo{
-				UseP2P:           false,
-				SendPeerInterval: 20,
+				UseP2P:    false,
+				TrustMode: mtypes.TrustAnyJoined,
 				GraphRecalculateSetting: mtypes.GraphRecalculateSetting{
 					StaticMode:                false,
 					JitterTolerance:           50,

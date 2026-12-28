@@ -62,10 +62,14 @@ type testNode struct {
 
 func newTestNode(t *testing.T, id mtypes.Vertex, uplinks []conn.Uplink, nh mtypes.NextHopTable) *testNode {
 	t.Helper()
-	config := &mtypes.EdgeConfig{NodeID: id, DefaultTTL: 10}
+	return newConfiguredNode(t, &mtypes.EdgeConfig{NodeID: id, DefaultTTL: 10}, uplinks, nh)
+}
+
+func newConfiguredNode(t *testing.T, config *mtypes.EdgeConfig, uplinks []conn.Uplink, nh mtypes.NextHopTable) *testNode {
+	t.Helper()
+	id := config.NodeID
 	config.Interface.MTU = DefaultMTU
 	config.DynamicRoute.PeerAliveTimeout = 70
-	config.DynamicRoute.DupCheckTimeout = 40
 	graph, err := path.NewGraph(3, false, mtypes.GraphRecalculateSetting{}, mtypes.NTPInfo{}, mtypes.LoggerInfo{})
 	if err != nil {
 		t.Fatal(err)
@@ -253,4 +257,75 @@ func uapi(t *testing.T, n *testNode, request string) string {
 		out = append(out, buf[:k]...)
 	}
 	return string(out)
+}
+
+func newP2PNode(t *testing.T, id mtypes.Vertex, trust string, isps ...uint8) *testNode {
+	t.Helper()
+	config := &mtypes.EdgeConfig{NodeID: id, DefaultTTL: 10}
+	config.DynamicRoute.SendPingInterval = 1
+	config.DynamicRoute.P2P.UseP2P = true
+	config.DynamicRoute.P2P.TrustMode = trust
+	n := newConfiguredNode(t, config, loopbackUplinks(isps...), nil)
+	n.Device.Version = "v0.4.7"
+	return n
+}
+
+// 2 and 3 only know 1, which has no endpoints. They find each other, on all uplinks.
+func TestP2PDiscovery(t *testing.T) {
+	n1 := newP2PNode(t, 1, "", 1)
+	n2 := newP2PNode(t, 2, mtypes.TrustAnyJoined, 1, 2)
+	n3 := newP2PNode(t, 3, "", 1, 4)
+	n1.know(t, n2, NoisePresharedKey{}, false)
+	n1.know(t, n3, NoisePresharedKey{}, false)
+	n2.know(t, n1, NoisePresharedKey{}, true)
+	n3.know(t, n1, NoisePresharedKey{}, true)
+	for _, n := range []*testNode{n1, n2, n3} {
+		n.Chan_Device_Initialized <- struct{}{}
+	}
+	waitFor(t, "connection between 2 and 3", func() bool {
+		peer := n2.LookupPeer(n3.publicKey)
+		return peer != nil && established(peer) == 4 && n2.graph.Next(2, 3) == 3
+	})
+	exchange(t, "broadcast", 0xff, n3, n1, n2)
+	exchange(t, "answer", 3, n2, n3)
+	n1.Close()
+	exchange(t, "without 1", 3, n2, n3)
+}
+
+// 3 isn't listed at 2, so they only have a connection through 1.
+func TestP2PListedOnly(t *testing.T) {
+	n1 := newP2PNode(t, 1, "", 1)
+	n2 := newP2PNode(t, 2, mtypes.TrustListedOnly, 1)
+	n3 := newP2PNode(t, 3, "", 1)
+	n1.know(t, n2, NoisePresharedKey{}, false)
+	n1.know(t, n3, NoisePresharedKey{}, false)
+	n2.know(t, n1, NoisePresharedKey{}, true)
+	n3.know(t, n1, NoisePresharedKey{}, true)
+	for _, n := range []*testNode{n1, n2, n3} {
+		n.Chan_Device_Initialized <- struct{}{}
+	}
+	waitFor(t, "routes", func() bool { return n2.graph.Next(2, 3) == 1 && n3.graph.Next(3, 2) == 1 })
+	exchange(t, "listed", 0xff, n3, n1)
+	time.Sleep(100 * time.Millisecond)
+	if len(n2.tap.out) > 0 {
+		t.Error("2 delivered a frame of 3")
+	}
+	if n2.LookupPeer(n3.publicKey) != nil {
+		t.Error("2 added 3")
+	}
+	exchange(t, "from 1", 0xff, n1, n2)
+}
+
+func TestCompareVersion(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{"v0.4.0", "v0.4.0", true}, {"v0.4.0", "v0.4.12", true}, {"v0.4.1-5-gabcdef0", "v0.4.0", true}, {"v0.4", "0.4.3", true},
+		{"v0.4.0", "v0.5.0", false}, {"v0.4.0", "v1.4.0", false}, {"v0.3.5-f6", "v0.4.0", false}, {"dummy", "dummy", true}, {"dummy", "v0.4.0", false}, {"v0.300.0", "v0.44.0", false},
+	} {
+		if compareVersion(c.a, c.b) != c.same {
+			t.Errorf("%v %v", c.a, c.b)
+		}
+	}
 }

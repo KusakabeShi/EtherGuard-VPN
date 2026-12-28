@@ -8,6 +8,7 @@ import (
 	"io/ioutil"
 	nonSecureRand "math/rand"
 	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v2"
@@ -99,4 +100,22 @@ func AbsInt(a int) int {
 		a *= -1
 	}
 	return a
+}
+
+// ParseVersion returns the major and minor version of a string like "v0.4.1-3-gabcdef". Nodes with the
+// same major and minor version are compatible. The rest only counts bug fixes.
+func ParseVersion(s string) (v [2]uint8, ok bool) {
+	parts := strings.SplitN(strings.TrimPrefix(s, "v"), ".", 3)
+	if len(parts) < 2 {
+		return
+	}
+	parts[1], _, _ = strings.Cut(parts[1], "-")
+	for i := range v {
+		n, err := strconv.ParseUint(parts[i], 10, 8)
+		if err != nil {
+			return [2]uint8{}, false
+		}
+		v[i] = uint8(n)
+	}
+	return v, true
 }

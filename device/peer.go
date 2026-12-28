@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -44,14 +45,12 @@ type Peer struct {
 	psk        NoisePresharedKey
 	keepalive  uint32
 	StaticConn bool // if true, the endpoint is not written to the config file, and it will be reset periodically
-	savedURL   string
 
 	links  atomic.Pointer[[]*Link] // sorted by preference, replaced on change
 	active atomic.Pointer[Link]    // the link in use, may be nil
 
 	endpoint_trylist *endpoint_trylist
 	SingleWayLatency filterwindow
-	AskedForNeighbor atomic.Bool
 }
 
 // LinkID names a link by the uplinks of both sides. Both have the same address family.
@@ -476,7 +475,7 @@ func (device *Device) RoutineSaveEndpoints() {
 		changed := false
 		for _, peer := range device.edgePeers() {
 			if !peer.isStatic() && peer.IsPeerAlive() {
-				changed = device.saveEndpoint(peer, peer.GetEndpointDstStr()) || changed
+				changed = device.saveEndpoints(peer) || changed
 			}
 		}
 		if changed {
@@ -488,31 +487,56 @@ func (device *Device) RoutineSaveEndpoints() {
 	}
 }
 
-func (device *Device) saveEndpoint(peer *Peer, url string) (changed bool) {
-	if url == "" || url == peer.savedURL {
+func (device *Device) saveEndpoints(peer *Peer) (changed bool) {
+	var url string
+	var table mtypes.EndpointTable
+	endpoints := peer.liveEndpoints()
+	for id, addr := range endpoints {
+		url = addr.String()
+		table.Set(id, url)
+	}
+	if len(endpoints) == 0 {
 		return false
 	}
-	peer.savedURL = url // only used by this routine
+	if len(endpoints) == 1 && table.V4[1]+table.V6[1] != "" {
+		table = mtypes.EndpointTable{} // EndPoint is enough for ISP 1
+	} else {
+		url = ""
+	}
 	pubkeystr := peer.PublicKey.ToString()
 	for i := range device.EdgeConfig.Peers {
 		p := &device.EdgeConfig.Peers[i]
 		if p.NodeID == peer.ID && p.PubKey == pubkeystr {
-			if p.Static || !p.Endpoints.IsZero() || p.EndPoint == url {
+			if p.Static {
+				return false
+			}
+			if !p.Endpoints.IsZero() || !table.IsZero() { // keep uplinks which don't work now
+				merged := p.Endpoints.Clone()
+				for id, addr := range endpoints {
+					merged.Set(id, addr.String())
+				}
+				if reflect.DeepEqual(merged, p.Endpoints) {
+					return false
+				}
+				p.Endpoints = merged
+				return true
+			}
+			if p.EndPoint == url {
 				return false
 			}
 			p.EndPoint = url
 			return true
 		}
 		if p.NodeID == peer.ID || p.PubKey == pubkeystr {
-			device.log.Errorf("Not saving peer %v: the config has another peer with the same NodeID or PubKey", peer.ID.ToString())
-			return false
+			return false // another node had this NodeID when the config was written
 		}
 	}
 	device.EdgeConfig.Peers = append(device.EdgeConfig.Peers, mtypes.PeerInfo{
-		NodeID:   peer.ID,
-		PubKey:   pubkeystr,
-		PSKey:    peer.getPSK().ToString(),
-		EndPoint: url,
+		NodeID:    peer.ID,
+		PubKey:    pubkeystr,
+		PSKey:     peer.getPSK().ToString(),
+		EndPoint:  url,
+		Endpoints: table,
 	})
 	return true
 }

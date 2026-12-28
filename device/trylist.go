@@ -29,7 +29,6 @@ type endpoint_trylist struct {
 	enabledAf    conn.EnabledAf
 	peer         *Peer
 	trymap_super map[string]*endpoint_tryitem
-	trymap_p2p   map[string]*endpoint_tryitem
 }
 
 func NewEndpoint_trylist(peer *Peer, timeout time.Duration, enabledAf conn.EnabledAf) *endpoint_trylist {
@@ -38,7 +37,6 @@ func NewEndpoint_trylist(peer *Peer, timeout time.Duration, enabledAf conn.Enabl
 		peer:         peer,
 		enabledAf:    enabledAf,
 		trymap_super: make(map[string]*endpoint_tryitem),
-		trymap_p2p:   make(map[string]*endpoint_tryitem),
 	}
 }
 
@@ -91,30 +89,10 @@ func (et *endpoint_trylist) UpdateSuper(urls mtypes.API_connurl, UseLocalIP bool
 	et.trymap_super = newmap_super
 }
 
-func (et *endpoint_trylist) UpdateP2P(url string) {
-	_, _, err := conn.LookupIP(url, et.enabledAf, 0)
-	if err != nil {
-		return
-	}
-	et.Lock()
-	defer et.Unlock()
-	if _, ok := et.trymap_p2p[url]; !ok {
-		if et.peer.device.LogLevel.LogInternal {
-			fmt.Printf("Internal: Peer %v : Add trylist(p2p) %v\n", et.peer.ID.ToString(), url)
-		}
-		et.trymap_p2p[url] = &endpoint_tryitem{
-			URL:      url,
-			lastTry:  time.Now(),
-			firstTry: time.Time{},
-		}
-	}
-}
-
 func (et *endpoint_trylist) Delete(url string) {
 	et.Lock()
 	defer et.Unlock()
 	delete(et.trymap_super, url)
-	delete(et.trymap_p2p, url)
 }
 
 func (et *endpoint_trylist) GetNextTry() (bool, string) {
@@ -123,17 +101,6 @@ func (et *endpoint_trylist) GetNextTry() (bool, string) {
 	var smallest *endpoint_tryitem
 	FastTry := true
 	for _, v := range et.trymap_super {
-		if smallest == nil || smallest.lastTry.After(v.lastTry) {
-			smallest = v
-		}
-	}
-	for url, v := range et.trymap_p2p {
-		if v.firstTry.After(time.Time{}) && v.firstTry.Add(et.timeout).Before(time.Now()) {
-			if et.peer.device.LogLevel.LogInternal {
-				fmt.Printf("Internal: Peer %v : Delete trylist(p2p) %v\n", et.peer.ID.ToString(), url)
-			}
-			delete(et.trymap_p2p, url)
-		}
 		if smallest == nil || smallest.lastTry.After(v.lastTry) {
 			smallest = v
 		}

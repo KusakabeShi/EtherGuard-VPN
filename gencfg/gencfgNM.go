@@ -203,6 +203,11 @@ func GenNMCfg(NMCinfigPath string, enableP2P bool, printExample bool) (err error
 	econfig.NextHopTable = next
 	if enableP2P {
 		econfig.NextHopTable = make(mtypes.NextHopTable)
+		if NMCfg.EdgeConfigTemplate == "" { // the defaults are for super mode
+			econfig.DynamicRoute.SendPingInterval = 5
+			econfig.DynamicRoute.PeerAliveTimeout = 20
+			econfig.DynamicRoute.P2P.GraphRecalculateSetting.JitterTolerance = 5
+		}
 	}
 	ModeIDmax := 0
 	for id, _ := range NMCfg.NetworkName {

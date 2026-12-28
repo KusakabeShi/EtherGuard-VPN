@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	fixed_time_cache "github.com/KusakabeSi/go-cache"
 	wg "golang.zx2c4.com/wireguard/device"
 
 	"github.com/KusakabeSi/EtherGuard-VPN/conn"
@@ -66,8 +65,7 @@ type Device struct {
 	graph       *path.IG
 	l2fib       sync.Map // tap.MacAddress -> IdAndTime
 	LogLevel    mtypes.LoggerInfo
-	DupData     fixed_time_cache.Cache
-	dupLock     sync.Mutex
+	p2p         *p2p // nil if it is not enabled
 	Version     string
 
 	HttpPostCount uint64
@@ -117,7 +115,6 @@ func NewDevice(tapDevice tap.Device, id mtypes.Vertex, bind *conn.MultiBind, log
 		device.EdgeConfigPath = configpath
 		device.EdgeConfig = econfig
 		device.SuperConfig = &mtypes.SuperConfig{}
-		device.DupData = *fixed_time_cache.NewCache(mtypes.S2TD(econfig.DynamicRoute.DupCheckTimeout), false, mtypes.S2TD(1))
 		device.event_tryendpoint = make(chan struct{}, 1<<6)
 		device.Chan_SendPingStart = make(chan struct{}, 1<<5)
 		device.Chan_SendRegisterStart = make(chan struct{}, 1<<5)
@@ -148,11 +145,12 @@ func NewDevice(tapDevice tap.Device, id mtypes.Vertex, bind *conn.MultiBind, log
 			go device.RoutineDetectOfflineAndTryNextEndpoint()
 			go device.RoutineRegister(device.Chan_SendRegisterStart)
 			go device.RoutineSendPing(device.Chan_SendPingStart)
-			go device.RoutineSpreadAllMyNeighbor()
+			if device.p2p != nil {
+				go device.p2p.run()
+			}
 			go device.RoutineSaveEndpoints()
 			go device.RoutineResetEndpoint()
 			go device.RoutineClearL2FIB()
-			go device.RoutineRecalculateNhTable()
 			go device.RoutinePostPeerInfo(device.Chan_HttpPostStart)
 		}
 	}()
@@ -164,6 +162,12 @@ func NewDevice(tapDevice tap.Device, id mtypes.Vertex, bind *conn.MultiBind, log
 // SetPrivateKey must be called before adding peers.
 func (device *Device) SetPrivateKey(sk NoisePrivateKey) error {
 	device.publicKey = sk.PublicKey()
+	if !device.IsSuperNode && device.EdgeConfig.DynamicRoute.P2P.UseP2P {
+		var err error
+		if device.p2p, err = newP2P(device, sk); err != nil {
+			return err
+		}
+	}
 	return device.wg.SetPrivateKey(wg.NoisePrivateKey(sk))
 }
 

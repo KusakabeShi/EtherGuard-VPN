@@ -74,17 +74,17 @@ func (device *Device) receivePacket(link *Link, buf []byte, offset int) (written
 			return false
 		}
 		should_process = dst_nodeID == device.ID || dst_nodeID == mtypes.NodeID_SuperNode
+	case packet_type == path.LinkState:
+		if src_nodeID != peer.ID || dst_nodeID != device.ID {
+			device.log.Errorf("received forwarded %v packet S:%v D:%v From:%v IP:%v", packet_type.ToString(), src_nodeID.ToString(), dst_nodeID.ToString(), peer.ID.ToString(), link.dst())
+			return false
+		}
+		should_process = true
 	case packet_type.IsControl_Edge2Edge():
 		should_process = for_me
 	}
 
 	if !device.IsSuperNode {
-		if dst_nodeID == mtypes.NodeID_Spread && !device.CheckNoDup(body) {
-			if device.LogLevel.LogTransit {
-				fmt.Printf("Transit: Duplicate packet dropped. S:%v D:%v From:%v \n", src_nodeID.ToString(), dst_nodeID.ToString(), peer.ID)
-			}
-			return false
-		}
 		device.forward(link, src_nodeID, dst_nodeID, packet_type, ttl, packet)
 	}
 
@@ -95,6 +95,9 @@ func (device *Device) receivePacket(link *Link, buf []byte, offset int) (written
 		device.processControl(controlMsg{packet_type, peer, body})
 	}
 	if packet_type.IsNormal() && for_me && !device.IsSuperNode {
+		if device.p2p != nil && !device.p2p.accepts(src_nodeID) {
+			return false
+		}
 		return device.receiveFrame(link, src_nodeID, dst_nodeID, ttl, buf, offset+path.EgHeaderLen)
 	}
 	return false
@@ -103,7 +106,7 @@ func (device *Device) receivePacket(link *Link, buf []byte, offset int) (written
 // forward sends a packet of another node to its next hops.
 func (device *Device) forward(link *Link, src_nodeID, dst_nodeID mtypes.Vertex, usage path.Usage, ttl uint8, packet []byte) {
 	switch dst_nodeID {
-	case device.ID, mtypes.NodeID_SuperNode, mtypes.NodeID_Invalid:
+	case device.ID, mtypes.NodeID_SuperNode, mtypes.NodeID_Spread, mtypes.NodeID_Invalid:
 		return
 	}
 	if ttl == 0 {
@@ -115,8 +118,6 @@ func (device *Device) forward(link *Link, src_nodeID, dst_nodeID mtypes.Vertex, 
 	switch dst_nodeID {
 	case mtypes.NodeID_Broadcast:
 		device.TransitBoardcastPacket(src_nodeID, peer.ID, usage, ttl, packet)
-	case mtypes.NodeID_Spread: // to every known node regardless of the connectivity
-		device.SpreadPacket(map[mtypes.Vertex]bool{src_nodeID: true, peer.ID: true}, usage, ttl, packet)
 	default:
 		peer_out := device.lookupPeerByID(device.graph.Next(device.ID, dst_nodeID))
 		if peer_out == nil {
@@ -176,7 +177,7 @@ func (device *Device) learnMac(mac tap.MacAddress, id mtypes.Vertex) {
 // processControl handles a control message. msg.body is only valid until it returns.
 func (device *Device) processControl(msg controlMsg) {
 	switch msg.usage {
-	case path.PingPacket, path.PongPacket:
+	case path.PingPacket, path.PongPacket, path.LinkState:
 		// Waiting in the queue would add to the measured latency.
 		device.handleControl(msg)
 	default:
