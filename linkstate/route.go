@@ -7,7 +7,9 @@ package linkstate
 
 import (
 	"bytes"
+	"slices"
 	"sort"
+	"time"
 
 	"github.com/KusakabeSi/EtherGuard-VPN/mtypes"
 )
@@ -26,6 +28,98 @@ const (
 	maxLatency  = int64(1) << 51 // µs
 	unreachable = int64(1) << 62
 )
+
+// Report contains the links of a node.
+type Report struct {
+	Clock uint32 // changes when the clock of the node starts again
+	Cost  int64  // µs, for passing through or arriving at the node
+	Links []Link
+}
+
+// Link is a measurement of a node, all in µs.
+type Link struct {
+	To    mtypes.Vertex
+	Clock uint32 // of the other node
+	// Latency is the receive time at the clock of the other node - the send time at the own clock.
+	Latency int64
+	RTT     int64
+}
+
+const maxCost = int64(1) << 31
+
+func (r *Report) equal(o *Report) bool {
+	return r.Clock == o.Clock && r.Cost == o.Cost && slices.Equal(r.Links, o.Links)
+}
+
+// override replaces the latency. The difference of the clocks remains. Without better knowledge,
+// both directions are equal.
+func (k Link) override(d time.Duration) Link {
+	k.Latency += d.Microseconds() - k.RTT/2
+	return k
+}
+
+// Valid checks a report of another node.
+func (r *Report) Valid() bool {
+	for _, k := range r.Links {
+		if k.Latency > maxLatency || k.Latency < -maxLatency || k.RTT < 0 || k.RTT > maxLatency {
+			return false
+		}
+	}
+	return r.Cost >= 0 && r.Cost <= maxCost
+}
+
+// Override replaces the latency to all nodes for which manual returns a value.
+func (r *Report) Override(manual func(to mtypes.Vertex) (time.Duration, bool)) *Report {
+	ret := *r
+	ret.Links = slices.Clone(r.Links)
+	for i, k := range ret.Links {
+		if d, ok := manual(k.To); ok {
+			ret.Links[i] = k.override(d)
+		}
+	}
+	return &ret
+}
+
+// AddMissing adds a report for each of these nodes which has none. It contains what the others know:
+// the time for the way back is what remains of the round-trip time.
+func AddMissing(reports map[mtypes.Vertex]*Report, costs map[mtypes.Vertex]int64) {
+	missing := make(map[mtypes.Vertex]*Report)
+	for id, cost := range costs {
+		if reports[id] != nil {
+			continue
+		}
+		clocks := make(map[uint32]int)
+		var links []Link // with the ID of the other node in To, and the clock of the missing one
+		for from, r := range reports {
+			for _, k := range r.Links {
+				if k.To == id {
+					clocks[k.Clock]++
+					links = append(links, Link{from, k.Clock, k.RTT - k.Latency, k.RTT})
+				}
+			}
+		}
+		if len(links) == 0 {
+			continue
+		}
+		r := &Report{Cost: cost}
+		most := 0
+		for clock, n := range clocks {
+			if n > most || (n == most && clock < r.Clock) {
+				r.Clock, most = clock, n
+			}
+		}
+		for _, k := range links {
+			if k.Clock == r.Clock {
+				k.Clock = reports[k.To].Clock
+				r.Links = append(r.Links, k)
+			}
+		}
+		missing[id] = r
+	}
+	for id, r := range missing {
+		reports[id] = r
+	}
+}
 
 type edge struct {
 	to      int
@@ -238,34 +332,50 @@ func sortedIDs(db map[lsaID]*entry) []lsaID {
 
 // routes returns the next hop table for all members.
 func routes(nodes map[mtypes.Vertex]*member) mtypes.NextHopTable {
-	ids := make([]mtypes.Vertex, 0, len(nodes))
+	reports := make(map[mtypes.Vertex]*Report, len(nodes))
 	for id, m := range nodes {
 		if m.hasLinks {
-			ids = append(ids, id)
+			r := &Report{Clock: m.links.clock, Cost: int64(m.links.cost)}
+			for _, k := range m.links.links {
+				r.Links = append(r.Links, Link{To: k.to, Clock: k.clock, Latency: k.latency})
+			}
+			reports[id] = r
 		}
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	table, _ := Routes(reports)
+	return table
+}
+
+// Routes calculates the shortest paths between all nodes that sent a report. It also returns the
+// links which can be used: they work in both directions, and both nodes know the current clock of
+// each other.
+func Routes(reports map[mtypes.Vertex]*Report) (mtypes.NextHopTable, map[mtypes.Vertex]map[mtypes.Vertex]Link) {
+	ids := make([]mtypes.Vertex, 0, len(reports))
+	for id := range reports {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
 	index := make(map[mtypes.Vertex]int, len(ids))
-	reports := make([]map[mtypes.Vertex]link, len(ids))
+	reported := make(map[mtypes.Vertex]map[mtypes.Vertex]Link, len(ids))
 	for i, id := range ids {
 		index[id] = i
-		reports[i] = make(map[mtypes.Vertex]link)
-		for _, k := range nodes[id].links.links {
-			reports[i][k.to] = k
+		reported[id] = make(map[mtypes.Vertex]Link, len(reports[id].Links))
+		for _, k := range reports[id].Links {
+			if other := reports[k.To]; other != nil && k.To != id && k.Clock == other.Clock {
+				reported[id][k.To] = k
+			}
 		}
 	}
 	g := make(graph, len(ids))
+	used := make(map[mtypes.Vertex]map[mtypes.Vertex]Link, len(ids))
 	for i, id := range ids {
-		for to, k := range reports[i] {
-			j, ok := index[to]
-			if !ok || j == i || k.clock != nodes[to].links.clock {
-				continue
-			}
-			// The link has to work in both directions.
-			if back, ok := reports[j][id]; ok && back.clock == nodes[id].links.clock {
-				g[i] = append(g[i], edge{j, k.latency, int64(nodes[to].links.cost)})
+		used[id] = make(map[mtypes.Vertex]Link, len(reported[id]))
+		for to, k := range reported[id] {
+			if _, ok := reported[to][id]; ok {
+				used[id][to] = k
+				g[i] = append(g[i], edge{index[to], k.Latency, reports[to].Cost})
 			}
 		}
 	}
-	return g.nextHops(ids)
+	return g.nextHops(ids), used
 }

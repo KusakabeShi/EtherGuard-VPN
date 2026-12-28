@@ -76,17 +76,19 @@ func newP2P(device *Device, sk NoisePrivateKey) (*p2p, error) {
 	}
 	var err error
 	p.engine, err = linkstate.New(linkstate.Config{
-		Node:          device.ID,
-		Private:       linkstate.Key(sk),
-		Public:        linkstate.Key(device.publicKey),
-		Version:       version,
-		HelloInterval: interval,
-		DeadInterval:  mtypes.S2TD(config.PeerAliveTimeout),
-		Cost:          mtypes.S2TD(config.AdditionalCost / 1000),
-		FilterRadius:  int(min(config.DampingFilterRadius, 100)),
-		Tolerance:     mtypes.S2TD(graph.JitterTolerance / 1000),
-		ToleranceRTT:  max(graph.JitterToleranceMultiplier-1, 0),
-		CoolDown:      mtypes.S2TD(graph.RecalculateCoolDown),
+		Node:    device.ID,
+		Private: linkstate.Key(sk),
+		Public:  linkstate.Key(device.publicKey),
+		Version: version,
+		Params: linkstate.Params{
+			HelloInterval: interval,
+			DeadInterval:  mtypes.S2TD(config.PeerAliveTimeout),
+			Cost:          mtypes.S2TD(config.AdditionalCost / 1000),
+			FilterRadius:  int(min(config.DampingFilterRadius, 100)),
+			Tolerance:     mtypes.S2TD(graph.JitterTolerance / 1000),
+			ToleranceRTT:  max(graph.JitterToleranceMultiplier-1, 0),
+			CoolDown:      mtypes.S2TD(graph.RecalculateCoolDown),
+		},
 		ManualLatency: func(to mtypes.Vertex) (time.Duration, bool) {
 			for _, src := range []mtypes.Vertex{device.ID, mtypes.NodeID_Broadcast} {
 				for _, dst := range []mtypes.Vertex{to, mtypes.NodeID_Broadcast} {

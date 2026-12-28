@@ -101,8 +101,10 @@ func (w *network) add(id mtypes.Vertex, offset time.Duration, ppm float64) *simN
 	k, _ := ecdh.X25519().NewPrivateKey(n.private[:])
 	config := Config{
 		Node: id, Private: n.private, Public: Key(k.PublicKey().Bytes()), Version: [2]uint8{0, 4},
-		HelloInterval: 5 * time.Second, DeadInterval: 20 * time.Second, FilterRadius: 4,
-		Tolerance: 5 * time.Millisecond, ToleranceRTT: 0.1, CoolDown: 5 * time.Second,
+		Params: Params{
+			HelloInterval: 5 * time.Second, DeadInterval: 20 * time.Second, FilterRadius: 4,
+			Tolerance: 5 * time.Millisecond, ToleranceRTT: 0.1, CoolDown: 5 * time.Second,
+		},
 		Clock: func() time.Time {
 			elapsed := w.now.Sub(n.start)
 			return w.now.Add(n.offset + time.Duration(float64(elapsed)*n.ppm/1e6))

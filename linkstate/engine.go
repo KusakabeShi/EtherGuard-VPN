@@ -3,7 +3,9 @@
  * Copyright (C) 2026 Kusakabe Si. All Rights Reserved.
  */
 
-// Package linkstate is the routing protocol of the P2P mode. It works like OSPF:
+// Package linkstate measures the links between nodes and finds the best routes. Supernodes use the
+// calculation, and edges only the measurement if they have a supernode (Config.MeasureOnly).
+// In P2P mode, it is a routing protocol like OSPF:
 //
 //   - Neighbors measure the latency of the link between them. A link is only used after both sides
 //     answered and have the same information about the network.
@@ -55,7 +57,22 @@ type Config struct {
 	Public  Key
 	// Version must be the same on all nodes.
 	Version [2]uint8
+	// MeasureOnly turns off everything except for the measurement of the latency, see Engine.Report.
+	MeasureOnly bool
+	Params
 
+	// ManualLatency replaces measured values in LSAs. It may be nil.
+	ManualLatency func(to mtypes.Vertex) (time.Duration, bool)
+
+	// Clock may be off by any value, but it must not jump.
+	Clock func() time.Time
+	// Send may lose messages. It is not called while the engine is locked.
+	Send func(to Key, msg []byte)
+	Logf func(format string, args ...any)
+}
+
+// Params can be changed at any time, see Engine.SetParams.
+type Params struct {
 	HelloInterval time.Duration
 	DeadInterval  time.Duration
 	Cost          time.Duration // for passing through this node
@@ -66,14 +83,6 @@ type Config struct {
 	Tolerance    time.Duration
 	ToleranceRTT float64
 	CoolDown     time.Duration
-	// ManualLatency replaces measured values. It may be nil.
-	ManualLatency func(to mtypes.Vertex) (time.Duration, bool)
-
-	// Clock may be off by any value, but it must not jump.
-	Clock func() time.Time
-	// Send may lose messages. It is not called while the engine is locked.
-	Send func(to Key, msg []byte)
-	Logf func(format string, args ...any)
 }
 
 type Engine struct {
@@ -89,6 +98,7 @@ type Engine struct {
 	hashValid  bool
 	changed    bool // db or neighbors
 	published  time.Time
+	report     Report
 	stored     time.Time // last change of db
 	expired    time.Time // last search for expired LSAs
 	complained time.Time
@@ -164,9 +174,24 @@ func New(c Config) (*Engine, error) {
 	if e.Logf == nil {
 		e.Logf = func(string, ...any) {}
 	}
-	e.HelloInterval = max(e.HelloInterval, 100*time.Millisecond)
-	e.DeadInterval = max(e.DeadInterval, e.HelloInterval*5/2)
+	e.SetParams(c.Params)
 	return e, nil
+}
+
+// SetParams replaces the parameters.
+func (e *Engine) SetParams(p Params) {
+	p.HelloInterval = max(p.HelloInterval, 100*time.Millisecond)
+	p.DeadInterval = max(p.DeadInterval, p.HelloInterval*5/2)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.Params = p
+}
+
+// Report returns the current links of this node.
+func (e *Engine) Report() Report {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.report // its slice is never modified
 }
 
 // SetNeighbors replaces the list of nodes which this node has a connection with, or wants to have.
@@ -266,7 +291,8 @@ func (e *Engine) hello(n *neighbor, now time.Time) {
 	n.lastHello = now
 	n.answered = false
 	msg := append(e.message(msgHello), b[:]...)
-	e.send(n, be.AppendUint64(msg, e.dbHash(now)))
+	msg = be.AppendUint64(msg, e.dbHash(now))
+	e.send(n, be.AppendUint32(msg, e.clock))
 }
 
 // Receive processes a message of a neighbor, whose identity must be verified already. now is the
@@ -296,7 +322,7 @@ func (e *Engine) Receive(from Key, msg []byte, now time.Time) error {
 	r := reader{b: msg[headerLen:length]}
 	switch msg[0] {
 	case msgHello:
-		nonce, hash := r.u64(), r.u64()
+		nonce, hash, clockID := r.u64(), r.u64(), r.u32()
 		if r.err != nil {
 			return r.err
 		}
@@ -306,7 +332,8 @@ func (e *Engine) Receive(from Key, msg []byte, now time.Time) error {
 		reply = be.AppendUint64(reply, e.dbHash(now))
 		reply = be.AppendUint32(reply, uint32(min(e.Clock().Sub(clock).Microseconds(), 1<<31))) // time since the arrival
 		e.send(n, reply)
-		if !n.up && now.Sub(n.lastHello) >= fastHelloInterval {
+		restarted := len(n.samples) > 0 && clockID != n.clock
+		if (!n.up || restarted) && now.Sub(n.lastHello) >= fastHelloInterval {
 			e.hello(n, now)
 		}
 		e.compare(n, hash, now)
@@ -326,6 +353,12 @@ func (e *Engine) Receive(from Key, msg []byte, now time.Time) error {
 			n.answered = true
 		}
 		e.compare(n, hash, now)
+	}
+	if e.MeasureOnly {
+		return nil
+	}
+	switch msg[0] {
+	case msgHello, msgReply:
 	case msgUpdate, msgData:
 		return e.receiveLSAs(n, &r, msg[0] == msgUpdate, now)
 	case msgAck:
@@ -405,40 +438,21 @@ func (n *neighbor) timeout(tries int) time.Duration {
 
 // ---- LSAs of this node
 
-// publish publishes the LSAs of this node which have changed or are too old.
-func (e *Engine) publish(now time.Time) {
-	if now.Sub(e.published) < minPublishInterval {
-		return
-	}
-	wanted := make(map[lsaID]*lsa)
-	add := func(kind uint8, part int) *lsa {
-		l := &lsa{id: newID(e.Public, kind, uint8(part)), origin: e.Public, node: e.Node}
-		l.links.clock, l.links.cost = e.clock, uint32(min(max(e.Cost.Microseconds(), 0), 1<<31))
-		wanted[l.id] = l
-		return l
-	}
-
-	var usable []*neighbor
+// updateReport updates the links of this node if there is a relevant change. force updates all values.
+func (e *Engine) updateReport(force bool, now time.Time) {
+	var measured []*neighbor
 	for _, n := range e.neighbors {
-		if n.up && n.synced && len(n.samples) > 0 {
-			usable = append(usable, n)
+		if n.up && len(n.samples) > 0 {
+			measured = append(measured, n)
 		}
 	}
-	slices.SortFunc(usable, func(a, b *neighbor) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(measured, func(a, b *neighbor) int { return cmp.Compare(a.ID, b.ID) })
 
-	links := add(kindLinks, 0)
-	peers := add(kindPeers, 0)
-	old := e.own[links.id]
-	update := old != nil && now.Sub(old.published) >= refreshInterval
-	values := make([]sample, len(usable))
-	for i, n := range usable {
+	r := Report{Clock: e.clock, Cost: min(max(e.Cost.Microseconds(), 0), maxCost)}
+	update := force
+	values := make([]sample, len(measured))
+	for i, n := range measured {
 		m := n.median()
-		if e.ManualLatency != nil {
-			if d, ok := e.ManualLatency(n.ID); ok {
-				// The difference of the clocks has to remain. Without better knowledge, both directions are equal.
-				m.latency += d.Microseconds() - m.rtt/2
-			}
-		}
 		m.latency = min(max(m.latency, -maxLatency), maxLatency)
 		values[i] = m
 		diff := m.latency - n.advertised.latency
@@ -447,15 +461,58 @@ func (e *Engine) publish(now time.Time) {
 			update = true
 		}
 	}
-	size := 0
-	for i, n := range usable {
+	for i, n := range measured {
 		if update { // all at once, so that the clock is the same
 			n.advertised, n.hasAdvertised = values[i], true
 		}
-		if i > 0 && i%maxLinksPerPart == 0 && i/maxLinksPerPart < 256 {
-			links = add(kindLinks, i/maxLinksPerPart)
+		r.Links = append(r.Links, Link{n.ID, n.clock, n.advertised.latency, n.advertised.rtt})
+	}
+	if !r.equal(&e.report) {
+		e.report = r
+		e.published = now
+	}
+}
+
+// publish updates the report and publishes the LSAs of this node which have changed or are too old.
+func (e *Engine) publish(now time.Time) {
+	if now.Sub(e.published) < minPublishInterval {
+		return
+	}
+	old := e.own[newID(e.Public, kindLinks, 0)]
+	e.updateReport(old != nil && now.Sub(old.published) >= refreshInterval, now)
+	if e.MeasureOnly {
+		return
+	}
+	wanted := make(map[lsaID]*lsa)
+	add := func(kind uint8, part int) *lsa {
+		l := &lsa{id: newID(e.Public, kind, uint8(part)), origin: e.Public, node: e.Node}
+		l.links.clock, l.links.cost = e.clock, uint32(e.report.Cost)
+		wanted[l.id] = l
+		return l
+	}
+
+	links := add(kindLinks, 0)
+	peers := add(kindPeers, 0)
+	byID := make(map[mtypes.Vertex]*neighbor, len(e.neighbors))
+	for _, n := range e.neighbors {
+		byID[n.ID] = n
+	}
+	size, count := 0, 0
+	for _, k := range e.report.Links {
+		n := byID[k.To]
+		if n == nil || !n.synced {
+			continue
 		}
-		links.links.links = append(links.links.links, link{n.ID, n.clock, n.advertised.latency})
+		if e.ManualLatency != nil {
+			if d, ok := e.ManualLatency(k.To); ok {
+				k = k.override(d)
+			}
+		}
+		if count > 0 && count%maxLinksPerPart == 0 && count/maxLinksPerPart < 256 {
+			links = add(kindLinks, count/maxLinksPerPart)
+		}
+		count++
+		links.links.links = append(links.links.links, link{k.To, k.Clock, k.Latency})
 
 		length := len(appendPeer(nil, n.Peer))
 		if size += length; size > maxLSABody && peers.id[9] < 255 {
@@ -664,7 +721,7 @@ func (e *Engine) dbHash(now time.Time) uint64 {
 }
 
 func (e *Engine) compare(n *neighbor, hash uint64, now time.Time) {
-	if !n.up || hash == e.dbHash(now) {
+	if e.MeasureOnly || !n.up || hash == e.dbHash(now) {
 		if n.up && !n.synced {
 			n.synced, n.pulling = true, false
 		}
@@ -688,7 +745,7 @@ func (e *Engine) startPull(n *neighbor, now time.Time) {
 
 // pull sends the next question of the download, or repeats the last one if there was no answer.
 func (e *Engine) pull(n *neighbor, now time.Time) {
-	if !n.pulling {
+	if !n.pulling || e.MeasureOnly {
 		return
 	}
 	if !n.listing {
