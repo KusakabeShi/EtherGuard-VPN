@@ -1,9 +1,7 @@
 NodeName: EgNetSN
 PostScript: ""
-PrivKeyV4: vm2M7cNXbrUFORMiLvlbAxXX0l0yduo5TAJ9vyRTQZE=
-PrivKeyV6: xUJ4yaVl/O//PRS24UFMNXgmeF/rhykroCxdJrljFgE=
+PrivKey: vm2M7cNXbrUFORMiLvlbAxXX0l0yduo5TAJ9vyRTQZE=
 ListenPort: 3456
-ListenPort_EdgeAPI: "3456"
 ListenPort_ManageAPI: "3456"
 FwMark: 0
 DisabledAf:
@@ -12,8 +10,6 @@ DisabledAf:
   ListenIPv4: ""
   ListenIPv6: ""
 API_Prefix: /eg_net/eg_api
-RePushConfigInterval: 30
-HttpPostInterval: 50
 PeerAliveTimeout: 70
 SendPingInterval: 15
 DampingFilterRadius: 4
@@ -43,7 +39,6 @@ GraphRecalculateSetting:
       100: 8.1
   JitterTolerance: 30
   JitterToleranceMultiplier: 1.01
-  TimeoutCheckInterval: 5
   RecalculateCoolDown: 5
 NextHopTable: {}
 EdgeTemplate: EgNet_edge001.yaml

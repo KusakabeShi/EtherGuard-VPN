@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -51,6 +52,9 @@ type superClient struct {
 	local   []control.Endpoint
 	localAt time.Time
 	exited  bool
+
+	gathering atomic.Bool
+	gathered  atomic.Pointer[[]control.Endpoint] // result of localEndpoints
 }
 
 // supernode is what an edge knows about a supernode.
@@ -182,10 +186,17 @@ func (c *superClient) updateReport(now time.Time) {
 	if r.Clock == 0 {
 		return // it has not started yet
 	}
-	local := c.local
-	if now.Sub(c.localAt) >= localAddrsInterval {
+	if now.Sub(c.localAt) >= localAddrsInterval && c.gathering.CompareAndSwap(false, true) {
 		c.localAt = now
-		local = c.mesh.device.localEndpoints()
+		go func() { // DNS may be slow
+			list := c.mesh.device.localEndpoints()
+			c.gathered.Store(&list)
+			c.gathering.Store(false)
+		}()
+	}
+	local := c.local
+	if list := c.gathered.Load(); list != nil {
+		local = *list
 	}
 	if c.report.Clock != 0 && r.Equal(&c.report) && slices.Equal(local, c.local) {
 		return

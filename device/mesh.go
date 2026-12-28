@@ -227,9 +227,10 @@ func (m *mesh) setRoutes() {
 
 func (m *mesh) neighbors() (list []linkstate.Peer) {
 	for _, peer := range m.device.edgePeers() {
-		n := linkstate.Peer{ID: peer.ID, Key: linkstate.Key(peer.PublicKey)}
+		live := peer.LiveEndpoints()
+		n := linkstate.Peer{ID: peer.ID, Key: linkstate.Key(peer.PublicKey), Live: len(live) > 0}
 		if m.p2p {
-			for uplink, addrs := range peer.LiveEndpoints() {
+			for uplink, addrs := range live {
 				for _, addr := range addrs {
 					n.Endpoints = append(n.Endpoints, linkstate.Endpoint{Uplink: uplink, Addr: addr})
 				}

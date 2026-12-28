@@ -237,7 +237,7 @@ Port      | 預設是`ListenPort`
 * 鏈路靠 ISP 編號辨識，不靠地址。`Endpoints`只是初始地址，對方換地址之後會自動跟上。只要有一邊的地址是公開的，另一邊可以不寫`Endpoints`
 * 一次只有一邊換地址時不會斷線。兩邊同時換的話，`Static: true`加上域名，會在`ResetEndPointInterval`之後重新連上
 * `wg`會把每條鏈路顯示成一個 peer，公鑰都一樣
-* Super mode 目前只支援 ISP 1
+* Super mode 和 P2P mode 會自動得知其他節點每個 ISP 的地址
 
 ##### 選擇鏈路
 
@@ -264,12 +264,12 @@ DampingFilterRadius | 延遲取最近`2n+1`次測量的中位數，預設 4
 在**不同terminal**分別執行以下命令
 
 ```
-./etherguard-go -config example_config/super_mode/EgNet_edge1.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge2.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge3.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge4.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge5.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge6.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge1.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge2.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge3.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge4.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge5.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge6.yaml -mode edge
 ```
 
 因為本範例配置是stdio的kbdbg模式，stdin會讀入VPN網路  

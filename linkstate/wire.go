@@ -81,6 +81,8 @@ type Peer struct {
 	ID        mtypes.Vertex
 	Key       Key
 	Endpoints []Endpoint
+
+	Live bool // for SetNeighbors only: there is a connection, so a hello can arrive
 }
 
 type Endpoint struct {

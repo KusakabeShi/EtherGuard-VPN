@@ -31,19 +31,13 @@ LogLevel:
 DynamicRoute:
   SendPingInterval: 16
   PeerAliveTimeout: 70
-  TimeoutCheckInterval: 20
   ConnNextTry: 5
   AdditionalCost: 10
   DampingFilterRadius: 4
   SaveNewPeers: true
   SuperNode:
     UseSuperNode: false
-    PSKey: ""
-    EndpointV4: ""
-    PubKeyV4: ""
-    EndpointV6: ""
-    PubKeyV6: ""
-    EndpointEdgeAPIUrl: ""
+    Supernodes: []
     SkipLocalIP: false
     AdditionalLocalIP: []
     SuperNodeInfoTimeout: 50
@@ -55,7 +49,6 @@ DynamicRoute:
       ManualLatency: {}
       JitterTolerance: 50
       JitterToleranceMultiplier: 1.1
-      TimeoutCheckInterval: 5
       RecalculateCoolDown: 5
   NTPConfig:
     UseNTP: true

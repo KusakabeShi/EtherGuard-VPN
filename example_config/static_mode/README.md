@@ -226,7 +226,7 @@ Every uplink of this node connects to every uplink of the peer with the same add
 * Links are identified by ISP numbers, not by addresses. `Endpoints` only contains initial addresses, a link finds the new address when the other side moves. If one side has a public address, the other side can leave `Endpoints` empty.
 * With only one side changing its address at a time, the link stays connected. If both change at the same time, `Static: true` with a domain name connects them again after `ResetEndPointInterval`.
 * `wg` shows every link as a peer with the same public key.
-* Super mode only supports ISP 1 for now.
+* In Super mode and P2P mode, the addresses of all ISPs of other nodes are found automatically.
 
 ##### Selection of the link
 
@@ -253,12 +253,12 @@ DampingFilterRadius | The latency is the median of the last `2n+1` results, defa
 Execute following command in **Different Terminal**
 
 ```
-./etherguard-go -config example_config/super_mode/EgNet_edge1.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge2.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge3.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge4.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge5.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge6.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge1.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge2.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge3.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge4.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge5.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge6.yaml -mode edge
 ```
 
 The IType of this example config  is `stdio` (keyboard debug), so it will read data from stdin.  

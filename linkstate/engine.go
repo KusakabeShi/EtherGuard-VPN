@@ -46,6 +46,7 @@ const (
 	compareInterval    = 2 * time.Second
 	fastHelloInterval  = time.Second
 	fastHellos         = 3
+	firstHellos        = 5
 	requestBatch       = 32
 	maxLSAs            = 1 << 14
 	clockJump          = 50 * time.Millisecond
@@ -130,6 +131,7 @@ type neighbor struct {
 
 	hellos    map[uint64]hello // without answer
 	lastHello time.Time
+	attempts  int  // hellos since the neighbor is live
 	answered  bool // the last hello
 	lastReply time.Time
 	up        bool // answers
@@ -209,6 +211,9 @@ func (e *Engine) SetNeighbors(peers []Peer) {
 		}
 		sort.Slice(p.Endpoints, func(i, j int) bool { return p.Endpoints[i].Uplink < p.Endpoints[j].Uplink })
 		p.Endpoints = p.Endpoints[:min(len(p.Endpoints), maxPeerEndpoints)]
+		if p.Live && !n.Live {
+			n.attempts = 0
+		}
 		n.Peer = p
 	}
 	for key := range e.neighbors {
@@ -231,7 +236,11 @@ func (e *Engine) Tick(now time.Time) {
 		if n.up && (!n.answered || len(n.samples) < fastHellos) {
 			interval = min(interval, fastHelloInterval)
 		}
+		if !n.up && n.Live && n.attempts < firstHellos { // former ones may have been lost without a connection
+			interval = min(interval, fastHelloInterval)
+		}
 		if now.Sub(n.lastHello) >= interval {
+			n.attempts++
 			e.hello(n, now)
 		}
 		if n.up {

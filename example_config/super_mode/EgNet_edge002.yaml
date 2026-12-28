@@ -35,19 +35,16 @@ LogLevel:
 DynamicRoute:
   SendPingInterval: 16
   PeerAliveTimeout: 70
-  TimeoutCheckInterval: 20
   ConnNextTry: 5
   AdditionalCost: 10
   DampingFilterRadius: 4
   SaveNewPeers: true
   SuperNode:
     UseSuperNode: true
-    PSKey: Wmhz6SvUNBGczD0iJjHn7gUGy15ahjQsr4lKJAqDE3A=
-    EndpointV4: 127.0.0.1:3456
-    PubKeyV4: j6+qNLYwGLILh4VKXc2fGeQy828RnRasA6zKHk3T/kw=
-    EndpointV6: ""
-    PubKeyV6: SdrhLctYIQ7lEurGNn0ZjM8ezkPaKPCI+nAbrnwvUDA=
-    EndpointEdgeAPIUrl: http://127.0.0.1:3456/eg_net/eg_api
+    Supernodes:
+    - PubKey: j6+qNLYwGLILh4VKXc2fGeQy828RnRasA6zKHk3T/kw=
+      PSKey: Wmhz6SvUNBGczD0iJjHn7gUGy15ahjQsr4lKJAqDE3A=
+      EndPoint: 127.0.0.1:3456
     SkipLocalIP: false
     AdditionalLocalIP: []
     SuperNodeInfoTimeout: 50
@@ -59,7 +56,6 @@ DynamicRoute:
       ManualLatency: {}
       JitterTolerance: 50
       JitterToleranceMultiplier: 1.1
-      TimeoutCheckInterval: 5
       RecalculateCoolDown: 5
   NTPConfig:
     UseNTP: true

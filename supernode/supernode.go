@@ -29,7 +29,8 @@ import (
 
 const (
 	tickInterval     = 100 * time.Millisecond
-	refreshInterval  = time.Second // of the endpoints and the status
+	minTickInterval  = 10 * time.Millisecond // tick processes the messages of all edges at once
+	refreshInterval  = time.Second           // of the endpoints and the status
 	minRouteInterval = 200 * time.Millisecond
 	maxReport        = 1 << 20
 	maxLocal         = 32
@@ -70,6 +71,9 @@ type Server struct {
 	result      result
 
 	byPeer sync.Map // *device.Peer -> *edge
+
+	saving  sync.Mutex // locked before mu
+	unsaved []byte     // content of the config file
 }
 
 type edge struct {
@@ -80,7 +84,7 @@ type edge struct {
 
 	alive     bool
 	seen      time.Time
-	routed    bool // got routes since the start of this supernode
+	routed    bool            // got routes since the start of this supernode
 	report    *control.Report // nil if there is none
 	endpoints map[conn.UplinkID]*endpoint
 	external  netip.Addr // from ExternalIP
@@ -329,6 +333,7 @@ func (s *Server) run() {
 		if !s.tick(time.Now()) {
 			return
 		}
+		time.Sleep(minTickInterval)
 	}
 }
 

@@ -14,8 +14,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -66,6 +68,7 @@ type testEdge struct {
 	id        mtypes.Vertex
 	priv, pub string
 	isps      []uint8
+	p2p       bool
 }
 
 func newTestEdge(id mtypes.Vertex, isps ...uint8) *testEdge {
@@ -80,6 +83,7 @@ func (e *testEdge) start(t *testing.T, version string, supers ...*Server) {
 	config.DynamicRoute.SendPingInterval = 1
 	config.DynamicRoute.SuperNode.UseSuperNode = true
 	config.DynamicRoute.SuperNode.SuperNodeInfoTimeout = 3
+	config.DynamicRoute.P2P.UseP2P = e.p2p
 	e.graph = path.NewGraph(mtypes.NTPInfo{}, mtypes.LoggerInfo{})
 	e.tap = &testTap{in: make(chan []byte), out: make(chan []byte, 100), events: make(chan tap.Event, 1), closed: make(chan struct{})}
 	e.tap.events <- tap.EventUp
@@ -106,13 +110,14 @@ func (e *testEdge) start(t *testing.T, version string, supers ...*Server) {
 	e.Start()
 }
 
-var nextPort = 20000 + os.Getpid()%20000
+var lastPort atomic.Int32
+
+func init() { lastPort.Store(20000 + int32(os.Getpid()%20000)) }
 
 func newTestServer(t *testing.T, change func(*mtypes.SuperConfig), edges ...*testEdge) *Server {
 	t.Helper()
-	nextPort++
 	key, _ := device.RandomKeyPair()
-	config := &mtypes.SuperConfig{PrivKey: key.ToString(), ListenPort: nextPort, PeerAliveTimeout: 3, SendPingInterval: 1, API_Prefix: "api"}
+	config := &mtypes.SuperConfig{PrivKey: key.ToString(), ListenPort: int(lastPort.Add(1)), PeerAliveTimeout: 3, SendPingInterval: 1, API_Prefix: "api"}
 	config.DisableAf.IPv6 = true
 	config.Passwords = mtypes.Passwords{ShowState: "a", AddPeer: "b", DelPeer: "c", UpdatePeer: "d", UpdateSuper: "e"}
 	for _, e := range edges {
@@ -153,6 +158,19 @@ func direct(edges ...*testEdge) bool {
 	for _, a := range edges {
 		for _, b := range edges {
 			if a != b && a.graph.Next(a.id, b.id) != b.id {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// linked reports whether all these edges have a connection with each other.
+func linked(edges ...*testEdge) bool {
+	for _, a := range edges {
+		for _, b := range edges {
+			pk, _ := device.Str2PubKey(b.pub)
+			if peer := a.LookupPeer(pk); a != b && (peer == nil || len(peer.LiveEndpoints()) == 0) {
 				return false
 			}
 		}
@@ -211,6 +229,7 @@ func exitCode(t *testing.T, what string, e *testEdge, want int) {
 }
 
 func TestSuperMode(t *testing.T) {
+	t.Parallel()
 	e1, e2, e3 := newTestEdge(1, 1), newTestEdge(2, 1, 5), newTestEdge(300, 1)
 	s := newTestServer(t, func(c *mtypes.SuperConfig) { c.UsePSKForInterEdge = true }, e1, e2)
 	e1.start(t, "v0.4.0", s)
@@ -269,6 +288,7 @@ func TestSuperMode(t *testing.T) {
 
 // Without a restart of the edges, their routes and connections have to survive a restart of the supernode.
 func TestSupernodeRestart(t *testing.T) {
+	t.Parallel()
 	e1, e2, e3 := newTestEdge(1, 1), newTestEdge(2, 1), newTestEdge(3, 1)
 	s := newTestServer(t, func(c *mtypes.SuperConfig) { c.UsePSKForInterEdge = true }, e1, e2, e3)
 	for _, e := range []*testEdge{e1, e2, e3} {
@@ -295,7 +315,44 @@ func TestSupernodeRestart(t *testing.T) {
 	broadcast(t, e2, e1, e3)
 }
 
+// While no supernode is available, the edges use the routes of P2P mode.
+func TestP2PTakeover(t *testing.T) {
+	t.Parallel()
+	// Until all of them have changed, frames may get lost or arrive twice.
+	agree := func(edges ...*testEdge) bool {
+		for _, e := range edges[1:] {
+			if !reflect.DeepEqual(e.graph.GetNHTable(), edges[0].graph.GetNHTable()) {
+				return false
+			}
+		}
+		return true
+	}
+	e1, e2, e3 := newTestEdge(1, 1), newTestEdge(2, 1), newTestEdge(3, 1)
+	s := newTestServer(t, func(c *mtypes.SuperConfig) {
+		c.GraphRecalculateSetting.StaticMode = true
+		c.NextHopTable = mtypes.NextHopTable{1: {2: 3, 3: 3}, 2: {1: 3, 3: 3}, 3: {1: 1, 2: 2}}
+	}, e1, e2, e3)
+	for _, e := range []*testEdge{e1, e2, e3} {
+		e.p2p = true
+		e.start(t, "v0.4.0", s)
+	}
+	static := func() bool {
+		return agree(e1, e2, e3) && e1.graph.Next(1, 2) == 3 && e2.graph.Next(2, 1) == 3 && e3.graph.Next(3, 1) == 1
+	}
+	waitFor(t, "routes of the supernode", static)
+	waitFor(t, "links", func() bool { return linked(e1, e2, e3) }) // a static table doesn't wait for them
+	broadcast(t, e1, e2, e3)
+	config := *s.config
+	s.Close()
+	waitFor(t, "routes of P2P mode", func() bool { return agree(e1, e2, e3) && direct(e1, e2, e3) })
+	broadcast(t, e1, e2, e3)
+	startServer(t, &config)
+	waitFor(t, "return of the supernode", static)
+	broadcast(t, e2, e1, e3)
+}
+
 func TestSeveralSupernodes(t *testing.T) {
+	t.Parallel()
 	e1, e2, e3, e4 := newTestEdge(1, 1), newTestEdge(2, 1), newTestEdge(3, 1), newTestEdge(4, 1)
 	all := []*testEdge{e1, e2, e3, e4}
 	same := func(c *mtypes.SuperConfig) { c.UsePSKForInterEdge, c.PSKSecret = true, "the same" }
@@ -318,6 +375,7 @@ func TestSeveralSupernodes(t *testing.T) {
 }
 
 func TestRejectedEdges(t *testing.T) {
+	t.Parallel()
 	e1, e2 := newTestEdge(1, 1), newTestEdge(2, 1)
 	s := newTestServer(t, nil, e1, e2)
 	e1.start(t, "v0.5.0", s)
@@ -338,7 +396,26 @@ func TestRejectedEdges(t *testing.T) {
 	}
 }
 
+// Edges have to measure each other soon after they are connected, not after the first interval.
+func TestLongInterval(t *testing.T) {
+	t.Parallel()
+	var edges []*testEdge
+	for id := mtypes.Vertex(1); id <= 5; id++ {
+		edges = append(edges, newTestEdge(id, 1))
+	}
+	s := newTestServer(t, func(c *mtypes.SuperConfig) { c.SendPingInterval, c.PeerAliveTimeout = 60, 200 }, edges...)
+	begin := time.Now()
+	for _, e := range edges {
+		e.start(t, "v0.4.0", s)
+	}
+	waitFor(t, "routes", func() bool { return direct(edges...) })
+	if d := time.Since(begin); d > 10*time.Second {
+		t.Errorf("direct routes took %v", d)
+	}
+}
+
 func TestOldConfig(t *testing.T) {
+	t.Parallel()
 	_, err := New(&mtypes.SuperConfig{PrivKeyV4: "x"}, "", mtypes.EdgeConfig{}, nil, "v0.4.0")
 	if err == nil || !strings.Contains(err.Error(), "PrivKeyV4") {
 		t.Errorf("got %v", err)

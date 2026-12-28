@@ -166,15 +166,15 @@ func (v *Vertex) ToString() string {
 }
 
 type DynamicRouteInfo struct {
-	SendPingInterval     float64   `yaml:"SendPingInterval"`
-	PeerAliveTimeout     float64   `yaml:"PeerAliveTimeout"`
-	ConnNextTry          float64   `yaml:"ConnNextTry"`
-	AdditionalCost       float64   `yaml:"AdditionalCost"`
-	DampingFilterRadius  uint64    `yaml:"DampingFilterRadius"`
-	SaveNewPeers         bool      `yaml:"SaveNewPeers"`
-	SuperNode            SuperInfo `yaml:"SuperNode"`
-	P2P                  P2PInfo   `yaml:"P2P"`
-	NTPConfig            NTPInfo   `yaml:"NTPConfig"`
+	SendPingInterval    float64   `yaml:"SendPingInterval"`
+	PeerAliveTimeout    float64   `yaml:"PeerAliveTimeout"`
+	ConnNextTry         float64   `yaml:"ConnNextTry"`
+	AdditionalCost      float64   `yaml:"AdditionalCost"`
+	DampingFilterRadius uint64    `yaml:"DampingFilterRadius"`
+	SaveNewPeers        bool      `yaml:"SaveNewPeers"`
+	SuperNode           SuperInfo `yaml:"SuperNode"`
+	P2P                 P2PInfo   `yaml:"P2P"`
+	NTPConfig           NTPInfo   `yaml:"NTPConfig"`
 }
 
 type NTPInfo struct {

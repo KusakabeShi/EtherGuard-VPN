@@ -119,15 +119,33 @@ func (p *params) node(key string) mtypes.Vertex {
 
 func (p *params) bool(key string) bool { return strings.EqualFold(p.str(key), "true") }
 
-// save writes the config file. s.mu must be locked.
+// change locks the server for a change of its config. The returned function unlocks it and writes the config
+// file, if save was called. Edges don't have to wait for a slow disk, because s.mu isn't locked meanwhile.
+func (s *Server) change() func() {
+	s.saving.Lock() // keeps the order of the files
+	s.mu.Lock()
+	return func() {
+		b := s.unsaved
+		s.unsaved = nil
+		s.mu.Unlock()
+		defer s.saving.Unlock()
+		if b == nil {
+			return
+		}
+		if err := os.WriteFile(s.configPath, b, 0o600); err != nil { // keeps the permissions of an existing file
+			s.log.Errorf("Failed to save config: %v", err)
+		}
+	}
+}
+
+// save lets the function returned by change write the current config.
 func (s *Server) save() {
 	b, err := yaml.Marshal(s.config)
-	if err == nil {
-		err = os.WriteFile(s.configPath, b, 0o600) // keeps the permissions of an existing file
-	}
 	if err != nil {
 		s.log.Errorf("Failed to save config: %v", err)
+		return
 	}
+	s.unsaved = b
 }
 
 func (s *Server) manageSuperState(w http.ResponseWriter, r *http.Request) {
@@ -202,8 +220,7 @@ func (s *Server) managePeerAdd(w http.ResponseWriter, r *http.Request) {
 	if !p.ok {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.change()()
 	for _, other := range s.config.Peers {
 		switch {
 		case other.NodeID == info.NodeID:
@@ -289,8 +306,7 @@ func (s *Server) managePeerDel(w http.ResponseWriter, r *http.Request) {
 		public := private.PublicKey()
 		pubkey = public.ToString()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.change()()
 	i := slices.IndexFunc(s.config.Peers, func(p mtypes.SuperPeerInfo) bool { return p.NodeID == id || p.PubKey == pubkey })
 	if i < 0 && pubkey != "" {
 		answer(w, http.StatusNotFound, "Paramater PrivKey: \"%v\" not found", pubkey)
@@ -312,8 +328,7 @@ func (s *Server) managePeerUpdate(w http.ResponseWriter, r *http.Request) {
 	if !p.ok {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.change()()
 	e := s.edges[id]
 	if e == nil {
 		answer(w, http.StatusNotFound, "Paramater NodeID: \"%v\" not found", id)
@@ -354,8 +369,7 @@ func (s *Server) manageSuperUpdate(w http.ResponseWriter, r *http.Request) {
 	if !p.ok {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.change()()
 	timeout, interval, radius := s.config.PeerAliveTimeout, s.config.SendPingInterval, s.config.DampingFilterRadius
 	var updated []string
 	if p.has("PeerAliveTimeout") {

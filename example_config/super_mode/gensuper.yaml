@@ -6,10 +6,9 @@ ConfigTemplate for edge node: "" # "EgNet_edge001.yaml"
 Network name: EgNet
 Super Node:
   Listen port: 3456
-  EdgeAPI prefix: /eg_net/eg_api
+  API prefix: /eg_net/eg_api
   Endpoint(IPv4)(optional): 127.0.0.1
   Endpoint(IPv6)(optional): 
-  Endpoint(EdgeAPI): http://127.0.0.1:3456/eg_net/eg_api
 Edge Node:
   Node IDs: "[1~2,100]"
   MacAddress prefix: ""
