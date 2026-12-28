@@ -21,9 +21,6 @@ OSPF能夠根據cost自動選路
 
 ```bash
 Usage of ./etherguard-go-vpp:
-  -bind string
-        UDP socket bind mode. [linux|std]
-        You may need this if tou want to run Etherguard under WSL. (default "linux")
   -cfgmode string
         cfgmode 快速生成設定檔的模式，目前只實作了super模式 [none|super|p2p]
   -config string

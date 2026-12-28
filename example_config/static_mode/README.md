@@ -127,11 +127,12 @@ PostScript        | Script that will run after initialized
 DefaultTTL        | TTL(etherguard layer. not affect ethernet layer)
 L2FIBTimeout      | The timeout of the L2FIB table(Similar to ARP table)
 PrivKey           | Private key. Same spec as wireguard.
-ListenPort        | UDP lesten port
+ListenPort        | UDP listen port
+[Uplinks](#Uplinks)| Optional. The ISPs of this node, if there are several.
 [LogLevel](#LogLevel)| Log related settings
 [DynamicRoute](../super_mode/README.md#DynamicRoute)      | Dynamic Route related settings. Not work at static mode.
 NextHopTable      | NextHopTable, Next hop = `NhTable[start][destnation]`  
-ResetConnInterval | Reset the endpoint for peers. You may need this if that peer use DDNS.
+ResetEndPointInterval | Reset the endpoint for peers. You may need this if that peer use DDNS.
 [Peers](#Peers)   | Peer info.
 
 <a name="Interface"></a>Interface      | Description
@@ -144,7 +145,7 @@ MacAddrPrefix  | Mac address Prefix. Real Mac address=[Prefix]:[NodeID].
 IPv4CIDR       | After starting, call the ip command to add an ip to the tap interface.
 IPv4CIDR       | After starting, call the ip command to add an ip to the tap interface.
 IPv6LLPrefix   | After starting, call the ip command to add an ip to the tap interface.
-MTU            | Interface MTU，only valid on `tap`, `vpp` mode
+MTU            | Interface MTU，only valid on `tap`, `vpp` mode. The default 1384 fits into PPPoE + IPv6. Must be the same on all nodes.
 RecvAddr       | Listen address for `*sock` mode(server mode)
 SendAddr       | Packet send address for `*sock` mode(client mode)
 [L2HeaderMode](#L2HeaderMode)   | For `stdio` mode only for debugging
@@ -181,10 +182,52 @@ LogNTP      | NTP related logs.
 --------------------|:-----
 NodeID              | Node ID.
 PubKey              | Public key.
-PSKey               | Pre shared key. 
-EndPoint            | Peer EndPoint.
+PSKey               | Pre shared key. Must be the same on both sides.
+EndPoint            | Peer EndPoint. Used for ISP 1 of the peer, in IPv4 and IPv6 if the domain has both.
+[Endpoints](#Uplinks) | Endpoint for each ISP of the peer. Used instead of `EndPoint`.
 PersistentKeepalive | PersistentKeepalive, same as wireguard
-Static              | Do not overwrite by roaming and reset the connection every `ResetConnInterval` seconds.
+Static              | Do not write new endpoints to the config file. If the connection is dead, resolve the endpoint again every `ResetEndPointInterval` seconds.
+
+<a name="Uplinks"></a>
+#### Several ISPs
+
+A node can use several ISPs at the same time. Number them from 1 to 127, for IPv4 and IPv6 separately. Use the same number for the IPv4 and the IPv6 of the same ISP.
+
+```yaml
+ListenPort: 3001
+Uplinks:
+  v4:
+    1: {Interface: ppp0}
+    2: {Interface: ppp1}
+  v6:
+    1: {Interface: ppp0}
+Peers:
+- NodeID: 2
+  PubKey: 8RSl6sMj1jjkHt/OO+hOKpaxvo1ISaqc6eMXx7jheRY=
+  Endpoints:
+    v4:
+      1: isp1.node2.example.com:3001
+      2: isp2.node2.example.com:3001
+    v6:
+      1: isp1.node2.example.com:3001
+```
+
+Uplinks   | Description
+----------|:-----
+Interface | Send and receive only on this interface. For dynamic addresses, it may disappear and come back. Not supported on macOS and BSD.
+Bind      | Local address. You need policy routing (`ip rule add from <address> ...`) to send it to the right ISP.
+FwMark    | For policy routing by mark (`ip rule add fwmark <mark> ...`). Linux only.
+Port      | Default is `ListenPort`.
+
+On the same port, all uplinks need their own `Interface`, or all of them need their own `Bind`. Otherwise use different ports. Without `Uplinks`, there is ISP 1 for IPv4 and IPv6.
+
+Every uplink of this node connects to every uplink of the peer with the same address family. The example above has 2x2 links in IPv4 and 1 in IPv6. Each has its own handshake. To the rest of the network they are a single connection.
+
+* Links are identified by ISP numbers, not by addresses. `Endpoints` only contains initial addresses, a link finds the new address when the other side moves. If one side has a public address, the other side can leave `Endpoints` empty.
+* Traffic stays on one link until it is dead, which takes about 12 seconds to notice. The next link uses other ISPs on both sides if possible.
+* With only one side changing its address at a time, the link stays connected. If both change at the same time, `Static: true` with a domain name connects them again after `ResetEndPointInterval`.
+* `wg` shows every link as a peer with the same public key.
+* Super mode and P2P mode only support ISP 1 for now.
 
 #### Run example config
 

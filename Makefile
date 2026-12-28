@@ -2,6 +2,7 @@ PREFIX ?= /usr
 DESTDIR ?=
 BINDIR ?= $(PREFIX)/bin
 FULLTAG ?= $(shell git describe)
+SOURCES := $(shell find . -path ./vendor -prune -o -name "*.go" -print)
 export GO111MODULE := on
 
 all: generate-version-and-build
@@ -17,13 +18,13 @@ generate-version-and-build:
 	echo "$$ver" > version.go || true
 	@$(MAKE) etherguard-go
 
-etherguard-go: $(wildcard *.go) $(wildcard */*.go)
+etherguard-go: $(SOURCES)
 	go mod download && \
 	go mod tidy && \
 	go mod vendor && \
 	go build -v -ldflags '-X main.Version=$(FULLTAG)' -o "$@"
 
-etherguard-go-static: $(wildcard *.go) $(wildcard */*.go)
+etherguard-go-static: $(SOURCES)
 	go mod download && \
 	go mod tidy && \
 	go mod vendor && \
@@ -39,7 +40,7 @@ vpp:
 	@$(MAKE) etherguard-go-vpp
 
 etherguard-go-vpp: export CGO_CFLAGS ?= -I/usr/include/memif
-etherguard-go-vpp: $(wildcard *.go) $(wildcard */*.go)
+etherguard-go-vpp: $(SOURCES)
 	go mod download && \
 	go mod tidy && \
 	go mod vendor && \
@@ -60,6 +61,7 @@ install: etherguard-go
 
 test:
 	go test -v ./...
+	cd wireguard-go && go test ./conn ./device ./replay ./ratelimiter ./tai64n
 
 clean:
 	rm -f etherguard-go

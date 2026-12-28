@@ -21,9 +21,6 @@ Worried about the clock not match so that the measure result are not correct? It
 
 ```bash
 Usage of ./etherguard-go:
-  -bind string
-        UDP socket bind mode. [linux|std]
-        You may need std mode if you want to run Etherguard under WSL. (default "linux")
   -cfgmode string
         Running mode for generated config. [none|super|p2p]
   -config string
