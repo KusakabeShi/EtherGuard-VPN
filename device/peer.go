@@ -8,7 +8,6 @@ package device
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"os"
 	"reflect"
@@ -55,9 +54,6 @@ type Peer struct {
 	traffic    atomic.Bool // sent since the last probe
 	sequence   *sequence
 	duplicates duplicates
-
-	endpoint_trylist *endpoint_trylist
-	SingleWayLatency filterwindow
 }
 
 // LinkID names a link by the uplinks of both sides. Both have the same address family.
@@ -82,9 +78,6 @@ type Link struct {
 func newPeer(device *Device, pk NoisePublicKey, id mtypes.Vertex, keepalive uint32) *Peer {
 	peer := &Peer{device: device, ID: id, PublicKey: pk, keepalive: keepalive, settings: device.linkSettings, sequence: newSequence()}
 	peer.links.Store(new([]*Link))
-	peer.endpoint_trylist = NewEndpoint_trylist(peer, mtypes.S2TD(device.EdgeConfig.DynamicRoute.PeerAliveTimeout), device.enabledAf())
-	peer.SingleWayLatency.device = device
-	peer.SingleWayLatency.Push(mtypes.Infinity)
 	return peer
 }
 
@@ -268,7 +261,7 @@ func (peer *Peer) LastReceived() (last time.Time) {
 }
 
 func (peer *Peer) IsPeerAlive() bool {
-	return time.Since(peer.LastReceived()) <= mtypes.S2TD(peer.device.EdgeConfig.DynamicRoute.PeerAliveTimeout)
+	return time.Since(peer.LastReceived()) <= peer.device.aliveTimeout()
 }
 
 func (peer *Peer) SetPSK(psk NoisePresharedKey) {
@@ -331,7 +324,7 @@ func (peer *Peer) SetEndpoints(urls map[conn.UplinkID]string, static bool) error
 				return err
 			}
 			link.url = urls[remote]
-			if dst.IsValid() { // otherwise RoutineResetEndpoint tries again
+			if dst.IsValid() { // otherwise routineResetEndpoints tries again
 				link.setEndpoint(dst)
 			}
 		}
@@ -382,32 +375,18 @@ func (peer *Peer) SetEndpointFromConnURL(connurl string, af conn.EnabledAf, stat
 		urls[id] = connurl
 	}
 	if len(urls) == 0 {
+		if len(errs) > 0 && static { // the DNS server may be unreachable, resetEndpoints tries again
+			urls[conn.NewUplinkID(false, 1)], urls[conn.NewUplinkID(true, 1)] = connurl, connurl
+			peer.SetEndpoints(urls, static)
+		}
 		return fmt.Errorf("can't use endpoint %v: %w", connurl, errors.Join(errs...))
 	}
 	return peer.SetEndpoints(urls, static)
 }
 
-// localIPs returns the local addresses used to reach the supernodes, which are reported to them.
-func (device *Device) localIPs() (ip4, ip6 net.IP) {
-	for _, peer := range device.superPeers() {
-		c, err := net.Dial("udp", peer.GetEndpointDstStr())
-		if err != nil {
-			continue
-		}
-		IP := c.LocalAddr().(*net.UDPAddr).IP
-		c.Close()
-		if v4 := IP.To4(); v4 != nil {
-			ip4 = v4
-		} else {
-			ip6 = IP
-		}
-	}
-	return
-}
-
 // resetEndpoints resolves the configured endpoints of dead links again.
 func (peer *Peer) resetEndpoints() {
-	timeout := max(mtypes.S2TD(peer.device.EdgeConfig.DynamicRoute.PeerAliveTimeout), linkTimeout)
+	timeout := max(peer.device.aliveTimeout(), linkTimeout)
 	type target struct {
 		link *Link
 		url  string
@@ -435,8 +414,8 @@ func (peer *Peer) resetEndpoints() {
 	}
 }
 
-// GetEndpointDstStr returns the address in use, or an empty string if there is none.
-func (peer *Peer) GetEndpointDstStr() string {
+// endpoint returns the address in use, or an empty string if there is none.
+func (peer *Peer) endpoint() string {
 	if link := peer.pickLink(); link != nil {
 		return link.dst()
 	}
@@ -473,8 +452,8 @@ func (device *Device) hasUplink(id conn.UplinkID) bool {
 	return false
 }
 
-// RoutineSaveEndpoints writes the current endpoints of dynamic peers to the config in P2P mode.
-func (device *Device) RoutineSaveEndpoints() {
+// routineSaveEndpoints writes the current endpoints of dynamic peers to the config in P2P mode.
+func (device *Device) routineSaveEndpoints() {
 	if !device.EdgeConfig.DynamicRoute.P2P.UseP2P || !device.EdgeConfig.DynamicRoute.SaveNewPeers {
 		return
 	}
@@ -498,9 +477,9 @@ func (device *Device) RoutineSaveEndpoints() {
 func (device *Device) saveEndpoints(peer *Peer) (changed bool) {
 	var url string
 	var table mtypes.EndpointTable
-	endpoints := peer.liveEndpoints()
-	for id, addr := range endpoints {
-		url = addr.String()
+	endpoints := peer.LiveEndpoints()
+	for id, addrs := range endpoints {
+		url = addrs[0].String()
 		table.Set(id, url)
 	}
 	if len(endpoints) == 0 {
@@ -520,8 +499,8 @@ func (device *Device) saveEndpoints(peer *Peer) (changed bool) {
 			}
 			if !p.Endpoints.IsZero() || !table.IsZero() { // keep uplinks which don't work now
 				merged := p.Endpoints.Clone()
-				for id, addr := range endpoints {
-					merged.Set(id, addr.String())
+				for id, addrs := range endpoints {
+					merged.Set(id, addrs[0].String())
 				}
 				if reflect.DeepEqual(merged, p.Endpoints) {
 					return false

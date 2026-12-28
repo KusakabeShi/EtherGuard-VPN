@@ -26,17 +26,13 @@ const (
 
 	NormalPacket
 
-	Register     //Send to server
-	ServerUpdate //Comes from server
-
-	PingPacket //Comes from other peer
-	PongPacket //Send to server
-	LinkState  //P2P mode, never forwarded
-	LinkProbe  //Quality of a link, never forwarded
+	LinkState // between edges, never forwarded
+	LinkProbe // quality of a link, never forwarded
+	Control   // between an edge and a supernode, never forwarded
 )
 
 func (v Usage) IsValid_EgType() bool {
-	if v >= NormalPacket && v <= LinkProbe {
+	if v >= NormalPacket && v <= Control {
 		return true
 	}
 	return false
@@ -46,18 +42,12 @@ func (v Usage) ToString() string {
 	switch v {
 	case NormalPacket:
 		return "NormalPacket"
-	case Register:
-		return "Register"
-	case ServerUpdate:
-		return "ServerUpdate"
-	case PingPacket:
-		return "PingPacket"
-	case PongPacket:
-		return "PongPacket"
 	case LinkState:
 		return "LinkState"
 	case LinkProbe:
 		return "LinkProbe"
+	case Control:
+		return "Control"
 	default:
 		return fmt.Sprintf("Unknown:%d", uint8(v))
 	}
@@ -67,55 +57,7 @@ func (v Usage) IsNormal() bool {
 	return v == NormalPacket
 }
 
-func (v Usage) IsControl() bool {
-	switch v {
-	case Register:
-		return true
-	case ServerUpdate:
-		return true
-	case PingPacket:
-		return true
-	case PongPacket:
-		return true
-	case LinkState, LinkProbe:
-		return true
-	default:
-		return false
-	}
-}
-
-func (v Usage) IsControl_Super2Edge() bool {
-	switch v {
-	case ServerUpdate:
-		return true
-	default:
-		return false
-	}
-}
-
-func (v Usage) IsControl_Edge2Super() bool {
-	switch v {
-	case Register:
-		return true
-	case PongPacket:
-		return true
-	default:
-		return false
-	}
-}
-
-func (v Usage) IsControl_Edge2Edge() bool {
-	switch v {
-	case PingPacket:
-		return true
-	case LinkState, LinkProbe:
-		return true
-	default:
-		return false
-	}
-}
-
-func NewEgHeader(pac []byte, mtu uint16) (e EgHeader, err error) {
+func NewEgHeader(pac []byte) (e EgHeader, err error) {
 	if len(pac) != EgHeaderLen {
 		err = errors.New("invalid packet size")
 		return

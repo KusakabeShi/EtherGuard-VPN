@@ -390,7 +390,7 @@ func (q *linkQuality) pending(now time.Time, interval time.Duration) bool {
 
 func (device *Device) sendProbe(link *Link, msg []byte) {
 	buf := make([]byte, path.EgHeaderLen+len(msg))
-	header, _ := path.NewEgHeader(buf[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
+	header, _ := path.NewEgHeader(buf[:path.EgHeaderLen])
 	header.SetSrc(device.ID)
 	header.SetDst(link.peer.ID)
 	copy(buf[path.EgHeaderLen:], msg)

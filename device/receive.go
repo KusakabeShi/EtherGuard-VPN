@@ -8,6 +8,7 @@ package device
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"time"
 
@@ -15,16 +16,12 @@ import (
 	"github.com/google/gopacket/layers"
 	wg "golang.zx2c4.com/wireguard/device"
 
+	"github.com/KusakabeSi/EtherGuard-VPN/control"
+	"github.com/KusakabeSi/EtherGuard-VPN/linkstate"
 	"github.com/KusakabeSi/EtherGuard-VPN/mtypes"
 	"github.com/KusakabeSi/EtherGuard-VPN/path"
 	"github.com/KusakabeSi/EtherGuard-VPN/tap"
 )
-
-type controlMsg struct {
-	usage path.Usage
-	peer  *Peer
-	body  []byte
-}
 
 // Receive implements wg.LinkHandler. It runs concurrently for different links.
 func (device *Device) Receive(w *wg.Peer, bufs [][]byte, offset int) {
@@ -49,7 +46,7 @@ func (device *Device) receivePacket(link *Link, buf []byte, offset int) (written
 		device.log.Errorf("Invalid EgHeader from peer %v", peer.ID.ToString())
 		return false
 	}
-	header, _ := path.NewEgHeader(packet[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
+	header, _ := path.NewEgHeader(packet[:path.EgHeaderLen])
 	if usage := header.GetType(); usage&path.SequenceFlag != 0 {
 		if len(packet) <= path.EgHeaderLen+sequenceLen {
 			device.log.Errorf("Invalid sequence number from peer %v", peer.ID.ToString())
@@ -62,7 +59,7 @@ func (device *Device) receivePacket(link *Link, buf []byte, offset int) (written
 		copy(packet[sequenceLen:], packet[:path.EgHeaderLen])
 		offset += sequenceLen
 		packet = buf[offset:]
-		header, _ = path.NewEgHeader(packet[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
+		header, _ = path.NewEgHeader(packet[:path.EgHeaderLen])
 	}
 	src_nodeID, dst_nodeID := header.GetSrc(), header.GetDst()
 	packet_type, ttl := header.GetType(), header.GetTTL()
@@ -79,48 +76,63 @@ func (device *Device) receivePacket(link *Link, buf []byte, offset int) (written
 		return false
 	}
 
-	for_me := dst_nodeID == device.ID || dst_nodeID == mtypes.NodeID_Broadcast || dst_nodeID == mtypes.NodeID_Spread
-	should_process := false
-	switch {
-	case device.IsSuperNode:
-		if !packet_type.IsControl_Edge2Super() || dst_nodeID != mtypes.NodeID_SuperNode {
-			device.log.Errorf("received unsupported packet type %v S:%v D:%v From:%v IP:%v", packet_type.ToString(), src_nodeID.ToString(), dst_nodeID.ToString(), peer.ID.ToString(), link.dst())
+	switch packet_type {
+	case path.LinkState, path.Control: // never forwarded
+		// Control messages may have a wrong NodeID, the supernode has to tell the edge about it.
+		if packet_type == path.LinkState && (src_nodeID != peer.ID || dst_nodeID != device.ID || device.mesh == nil) {
+			device.log.Errorf("received unexpected %v packet S:%v D:%v From:%v IP:%v", packet_type.ToString(), src_nodeID.ToString(), dst_nodeID.ToString(), peer.ID.ToString(), link.dst())
 			return false
 		}
-		should_process = true
-	case packet_type.IsControl_Super2Edge():
-		if peer.ID != mtypes.NodeID_SuperNode {
-			device.log.Errorf("received %v packet from non supernode S:%v From:%v IP:%v", packet_type.ToString(), src_nodeID.ToString(), peer.ID.ToString(), link.dst())
-			return false
-		}
-		should_process = dst_nodeID == device.ID || dst_nodeID == mtypes.NodeID_SuperNode
-	case packet_type == path.LinkState:
-		if src_nodeID != peer.ID || dst_nodeID != device.ID {
-			device.log.Errorf("received forwarded %v packet S:%v D:%v From:%v IP:%v", packet_type.ToString(), src_nodeID.ToString(), dst_nodeID.ToString(), peer.ID.ToString(), link.dst())
-			return false
-		}
-		should_process = true
-	case packet_type.IsControl_Edge2Edge():
-		should_process = for_me
-	}
-
-	if !device.IsSuperNode {
-		device.forward(link, src_nodeID, dst_nodeID, packet_type, ttl, packet)
-	}
-
-	if should_process {
 		if device.LogLevel.LogControl {
-			fmt.Printf("Control: Recv %v S:%v D:%v TTL:%v From:%v IP:%v Link:%v\n", device.sprint_received(packet_type, body), src_nodeID.ToString(), dst_nodeID.ToString(), ttl, peer.ID.ToString(), link.dst(), link)
+			fmt.Printf("Control: Recv %v S:%v D:%v TTL:%v From:%v IP:%v Link:%v\n", describe(packet_type, body), src_nodeID.ToString(), dst_nodeID.ToString(), ttl, peer.ID.ToString(), link.dst(), link)
 		}
-		device.processControl(controlMsg{packet_type, peer, body})
-	}
-	if packet_type.IsNormal() && for_me && !device.IsSuperNode {
-		if device.p2p != nil && !device.p2p.accepts(src_nodeID) {
-			return false
+		var err error
+		if packet_type == path.LinkState {
+			err = device.mesh.receive(peer, body)
+		} else {
+			err = device.receiveControl(link, body)
 		}
-		return device.receiveFrame(link, src_nodeID, dst_nodeID, ttl, buf, offset+path.EgHeaderLen)
+		if err != nil {
+			device.log.Errorf("%v from %v: %v", packet_type.ToString(), peer.ID.ToString(), err)
+		}
+		return false
 	}
-	return false
+	if device.IsSuperNode || peer.ID == mtypes.NodeID_SuperNode {
+		device.log.Errorf("received unsupported packet type %v S:%v D:%v From:%v IP:%v", packet_type.ToString(), src_nodeID.ToString(), dst_nodeID.ToString(), peer.ID.ToString(), link.dst())
+		return false
+	}
+
+	device.forward(link, src_nodeID, dst_nodeID, packet_type, ttl, packet)
+	if dst_nodeID != device.ID && dst_nodeID != mtypes.NodeID_Broadcast && dst_nodeID != mtypes.NodeID_Spread {
+		return false
+	}
+	if device.mesh != nil && !device.mesh.accepts(src_nodeID) {
+		return false
+	}
+	return device.receiveFrame(link, src_nodeID, dst_nodeID, ttl, buf, offset+path.EgHeaderLen)
+}
+
+// receiveControl processes a message from a supernode, or from an edge if this is the supernode.
+func (device *Device) receiveControl(link *Link, msg []byte) error {
+	reply := func(msg []byte) { link.peer.sendControl(link, msg) }
+	if device.IsSuperNode {
+		return device.controlHandler(link.peer, msg, reply)
+	}
+	if device.mesh == nil || device.mesh.super == nil || link.peer.ID != mtypes.NodeID_SuperNode {
+		return errors.New("not from a supernode")
+	}
+	return device.mesh.super.receive(link.peer, msg, reply)
+}
+
+// describe returns the content of a control message for the log.
+func describe(usage path.Usage, body []byte) string {
+	switch usage {
+	case path.LinkState:
+		return linkstate.Describe(body)
+	case path.Control:
+		return control.Describe(body)
+	}
+	return usage.ToString()
 }
 
 // forward sends a packet of another node to its next hops.
@@ -192,33 +204,4 @@ func (device *Device) learnMac(mac tap.MacAddress, id mtypes.Vertex) {
 		fmt.Printf("Internal: L2FIB [%v -> %v] added.\n", mac.String(), id)
 	}
 	device.l2fib.Store(mac, IdAndTime{ID: id, Time: now})
-}
-
-// processControl handles a control message. msg.body is only valid until it returns.
-func (device *Device) processControl(msg controlMsg) {
-	switch msg.usage {
-	case path.PingPacket, path.PongPacket, path.LinkState:
-		// Waiting in the queue would add to the measured latency.
-		device.handleControl(msg)
-	default:
-		// These may download from the supernode or remove peers, which is not allowed in Receive.
-		msg.body = append([]byte(nil), msg.body...)
-		select {
-		case device.control <- msg:
-		default:
-			device.log.Errorf("Too many control messages, dropped %v from %v", msg.usage.ToString(), msg.peer.ID.ToString())
-		}
-	}
-}
-
-func (device *Device) routineControl() {
-	for msg := range device.control {
-		device.handleControl(msg)
-	}
-}
-
-func (device *Device) handleControl(msg controlMsg) {
-	if err := device.process_received(msg.usage, msg.peer, msg.body); err != nil {
-		device.log.Errorf("%v from %v: %v", msg.usage.ToString(), msg.peer.ID.ToString(), err)
-	}
 }

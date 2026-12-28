@@ -72,8 +72,7 @@ func GenNMCfg(NMCinfigPath string, enableP2P bool, printExample bool) (err error
 		}
 	}
 
-	g, _ := path.NewGraph(0, false, mtypes.GraphRecalculateSetting{}, mtypes.NTPInfo{}, mtypes.LoggerInfo{LogInternal: false})
-	edges := []mtypes.PongMsg{}
+	edges := []path.Edge{}
 	if NMCfg.DistanceMatrix != "" {
 		edges, err = path.ParseDistanceMatrix(NMCfg.DistanceMatrix)
 		if err != nil {
@@ -88,18 +87,14 @@ func GenNMCfg(NMCinfigPath string, enableP2P bool, printExample bool) (err error
 				if len(edgeinfoS.Endpoint)+len(edgeinfoD.Endpoint) == 0 {
 					continue
 				}
-				edges = append(edges, mtypes.PongMsg{
-					Src_nodeID:     S,
-					Dst_nodeID:     D,
-					Timediff:       1,
-					TimeToAlive:    99999,
-					AdditionalCost: 0,
-				})
+				edges = append(edges, path.Edge{Src: S, Dst: D, Latency: 1})
 			}
 		}
 	}
-	g.UpdateLatencyMulti(edges, false, false)
-	all_verts := g.Vertices()
+	all_verts := make(map[mtypes.Vertex]bool)
+	for _, id := range path.Nodes(edges) {
+		all_verts[id] = true
+	}
 	MaxNodeID := mtypes.Vertex(0)
 	edge_infos := make(map[mtypes.Vertex]edge_info)
 	for NodeID, edgeinfo := range NMCfg.EdgeNodes {
@@ -134,8 +129,8 @@ func GenNMCfg(NMCinfigPath string, enableP2P bool, printExample bool) (err error
 		}
 	}
 	for _, edge := range edges {
-		s := edge.Src_nodeID
-		d := edge.Dst_nodeID
+		s := edge.Src
+		d := edge.Dst
 		if len(edge_infos[s].Endpoint)+len(edge_infos[d].Endpoint) == 0 {
 			return fmt.Errorf("there are an edge between node [%v , %v], but non of them have endpoint", s, d)
 		}
@@ -154,8 +149,7 @@ func GenNMCfg(NMCinfigPath string, enableP2P bool, printExample bool) (err error
 		NMCfg.EdgeNode.MacPrefix = fmt.Sprintf("%02X:%02X:%02X:%02X", pbyte[0], pbyte[1], pbyte[2], pbyte[3])
 	}
 
-	dist, dist_noAC, next, err := g.FloydWarshall(false)
-	g.SetNHTable(next)
+	dist, next, err := path.FloydWarshall(edges)
 	if err != nil {
 		fmt.Println("Error:", err)
 	}
@@ -163,31 +157,16 @@ func GenNMCfg(NMCinfigPath string, enableP2P bool, printExample bool) (err error
 		nhTableStr, _ := yaml.Marshal(next)
 		fmt.Println(string(nhTableStr))
 	}
-	all_vert := g.Vertices()
-	fmt.Printf("Distance With Additional Cost\n")
 	if NMCfg.DistanceMatrix != "" {
-		for u := range all_vert {
-			for v := range all_vert {
+		fmt.Printf("Distance\n")
+		for _, u := range path.Nodes(edges) {
+			for _, v := range path.Nodes(edges) {
 				if u != v {
-					path, err := g.Path(u, v)
+					way, err := path.Path(next, u, v)
 					if err != nil {
 						return fmt.Errorf("couldn't find path from %v to %v: %v", u, v, err)
 					}
-					fmt.Printf("%d -> %d\t%3f\t%v\n", u, v, dist[u][v], path)
-				}
-			}
-		}
-	}
-	fmt.Printf("Distance Without Additional Cost\n")
-	if NMCfg.DistanceMatrix != "" {
-		for u := range all_vert {
-			for v := range all_vert {
-				if u != v {
-					path, err := g.Path(u, v)
-					if err != nil {
-						return fmt.Errorf("couldn't find path from %v to %v: %v", u, v, err)
-					}
-					fmt.Printf("%d -> %d\t%3f\t%v\n", u, v, dist_noAC[u][v], path)
+					fmt.Printf("%d -> %d\t%3f\t%v\n", u, v, dist[u][v], way)
 				}
 			}
 		}
@@ -209,15 +188,9 @@ func GenNMCfg(NMCinfigPath string, enableP2P bool, printExample bool) (err error
 			econfig.DynamicRoute.P2P.GraphRecalculateSetting.JitterTolerance = 5
 		}
 	}
-	ModeIDmax := 0
-	for id, _ := range NMCfg.NetworkName {
-		if ModeIDmax < id {
-			ModeIDmax = id
-		}
-	}
 	IPv4Block := NMCfg.EdgeNode.IPv4Range
 	if IPv4Block != "" {
-		_, _, err = tap.GetIP(4, IPv4Block, uint32(ModeIDmax))
+		_, _, err = tap.GetIP(4, IPv4Block, uint32(MaxNodeID))
 		if err != nil {
 			return err
 		}
@@ -225,7 +198,7 @@ func GenNMCfg(NMCinfigPath string, enableP2P bool, printExample bool) (err error
 
 	IPv6Block := NMCfg.EdgeNode.IPv6Range
 	if IPv6Block != "" {
-		_, _, err = tap.GetIP(6, IPv6Block, uint32(ModeIDmax))
+		_, _, err = tap.GetIP(6, IPv6Block, uint32(MaxNodeID))
 		if err != nil {
 			return err
 		}
@@ -233,18 +206,13 @@ func GenNMCfg(NMCinfigPath string, enableP2P bool, printExample bool) (err error
 
 	IPv6LLBlock := NMCfg.EdgeNode.IPv6LLRange
 	if IPv6LLBlock != "" {
-		_, _, err = tap.GetIP(6, IPv6LLBlock, uint32(ModeIDmax))
+		_, _, err = tap.GetIP(6, IPv6LLBlock, uint32(MaxNodeID))
 		if err != nil {
 			return err
 		}
 	}
 	econfig.DynamicRoute.NTPConfig.Servers = make([]string, 0)
-	econfig.DynamicRoute.SuperNode.PSKey = ""
-	econfig.DynamicRoute.SuperNode.EndpointV4 = ""
-	econfig.DynamicRoute.SuperNode.EndpointV6 = ""
-	econfig.DynamicRoute.SuperNode.PubKeyV4 = ""
-	econfig.DynamicRoute.SuperNode.PubKeyV6 = ""
-	econfig.DynamicRoute.SuperNode.EndpointEdgeAPIUrl = ""
+	econfig.DynamicRoute.SuperNode.Supernodes = []mtypes.SupernodeInfo{}
 
 	var pskdb device.PSKDB
 	for NodeID, Edge := range edge_infos {

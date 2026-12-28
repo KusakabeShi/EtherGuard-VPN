@@ -14,21 +14,23 @@ import (
 	"github.com/KusakabeSi/EtherGuard-VPN/mtypes"
 )
 
+type SMSuper struct {
+	ListenPort int    `yaml:"Listen port"`
+	API_Prefix string `yaml:"API prefix"`
+	EndpointV4 string `yaml:"Endpoint(IPv4)(optional)"`
+	EndpointV6 string `yaml:"Endpoint(IPv6)(optional)"`
+}
+
 type SMCfg struct {
-	ConfigOutputDir     string `yaml:"Config output dir"`
-	ConfigOutputDirOW   bool   `yaml:"Enable generated config overwrite"`
-	SuperConfigTemplate string `yaml:"ConfigTemplate for super node"`
-	EdgeConfigTemplate  string `yaml:"ConfigTemplate for edge node"`
-	NetworkName         string `yaml:"Network name"`
-	NetworkIFNameID     bool   `yaml:"Add NodeID to the interface name"`
-	Supernode           struct {
-		ListenPort       int    `yaml:"Listen port"`
-		EdgeAPI_Prefix   string `yaml:"EdgeAPI prefix"`
-		EndpointV4       string `yaml:"Endpoint(IPv4)(optional)"`
-		EndpointV6       string `yaml:"Endpoint(IPv6)(optional)"`
-		Endpoint_EdgeAPI string `yaml:"Endpoint(EdgeAPI)"`
-	} `yaml:"Super Node"`
-	EdgeNode struct {
+	ConfigOutputDir     string    `yaml:"Config output dir"`
+	ConfigOutputDirOW   bool      `yaml:"Enable generated config overwrite"`
+	SuperConfigTemplate string    `yaml:"ConfigTemplate for super node"`
+	EdgeConfigTemplate  string    `yaml:"ConfigTemplate for edge node"`
+	NetworkName         string    `yaml:"Network name"`
+	NetworkIFNameID     bool      `yaml:"Add NodeID to the interface name"`
+	Supernode           SMSuper   `yaml:"Super Node"`
+	MoreSupernodes      []SMSuper `yaml:"Additional Super Nodes"`
+	EdgeNode            struct {
 		NodeIDs     string `yaml:"Node IDs"`
 		MacPrefix   string `yaml:"MacAddress prefix"`
 		IPv4Range   string `yaml:"IPv4 range"`

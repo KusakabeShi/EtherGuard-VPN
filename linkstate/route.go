@@ -47,7 +47,8 @@ type Link struct {
 
 const maxCost = int64(1) << 31
 
-func (r *Report) equal(o *Report) bool {
+// Equal reports whether both contain the same.
+func (r *Report) Equal(o *Report) bool {
 	return r.Clock == o.Clock && r.Cost == o.Cost && slices.Equal(r.Links, o.Links)
 }
 

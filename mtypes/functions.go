@@ -1,10 +1,7 @@
 package mtypes
 
 import (
-	"bytes"
-	"compress/gzip"
 	"crypto/rand"
-	"fmt"
 	"io/ioutil"
 	nonSecureRand "math/rand"
 	"strconv"
@@ -61,31 +58,6 @@ func RandomBytes(length int, defaults []byte) (ret []byte) {
 	return
 }
 
-func ByteSlice2Byte32(bytes []byte) (ret [32]byte) {
-	if len(bytes) != 32 {
-		fmt.Println("Not a 32 len byte")
-	}
-	copy(ret[:], bytes)
-	return
-}
-
-func Gzip(bytesIn []byte) (ret []byte) {
-	var b bytes.Buffer
-	w := gzip.NewWriter(&b)
-	w.Write([]byte(bytesIn))
-	w.Close()
-	return b.Bytes()
-}
-
-func GUzip(bytesIn []byte) (ret []byte, err error) {
-	b := bytes.NewReader(bytesIn)
-	r, err := gzip.NewReader(b)
-	if err != nil {
-		return
-	}
-	return ioutil.ReadAll(r)
-}
-
 func ReadYaml(filePath string, out interface{}) (err error) {
 	yamlFile, err := ioutil.ReadFile(filePath)
 	if err != nil {
@@ -93,13 +65,6 @@ func ReadYaml(filePath string, out interface{}) (err error) {
 	}
 	err = yaml.Unmarshal(yamlFile, out)
 	return
-}
-
-func AbsInt(a int) int {
-	if a < 0 {
-		a *= -1
-	}
-	return a
 }
 
 // ParseVersion returns the major and minor version of a string like "v0.4.1-3-gabcdef". Nodes with the

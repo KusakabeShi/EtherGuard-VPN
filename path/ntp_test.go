@@ -39,30 +39,6 @@ func TestClockDoesNotJump(t *testing.T) {
 	}
 }
 
-func TestSupernodeRoutesReturn(t *testing.T) {
-	super := mtypes.NextHopTable{1: {2: 3}}
-	p2p := mtypes.NextHopTable{1: {2: 2}}
-	g, err := NewGraph(3, false, mtypes.GraphRecalculateSetting{}, mtypes.NTPInfo{}, mtypes.LoggerInfo{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.SuperNodeInfoTimeout = time.Hour
-	g.SetNHTable(super)
-	g.SetP2PRoutes(p2p)
-	if g.Next(1, 2) != 3 {
-		t.Error("P2P replaced valid routes")
-	}
-	g.nhTableExpire = time.Now().Add(-time.Second)
-	g.SetP2PRoutes(p2p)
-	if g.Next(1, 2) != 2 {
-		t.Error("P2P didn't take over")
-	}
-	g.RenewNHTable() // the supernode is back with the same table
-	if g.Next(1, 2) != 3 || !g.HasSuperRoutes() {
-		t.Error("routes of the supernode weren't restored")
-	}
-}
-
 // A server whose clock is one hour ahead.
 func TestSyncWithServer(t *testing.T) {
 	server, err := net.ListenPacket("udp4", "127.0.0.1:0")

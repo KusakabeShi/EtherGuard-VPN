@@ -50,9 +50,18 @@ func uplinkID(ipv6 bool, isp uint8) (conn.UplinkID, error) {
 // GetUplinks returns the uplinks of the enabled address families, sorted by ID.
 // Without Uplinks in the config, there is one for each address family.
 func (c *EdgeConfig) GetUplinks() ([]conn.Uplink, error) {
-	af := c.DisableAf.Disalbed2Enabled()
-	if c.Uplinks.IsZero() {
-		return conn.DefaultUplinks(af, c.FwMark), nil
+	return c.Uplinks.uplinks(c.DisableAf, c.FwMark, c.ListenPort)
+}
+
+// GetUplinks works like GetUplinks of an edge.
+func (c *SuperConfig) GetUplinks() ([]conn.Uplink, error) {
+	return c.Uplinks.uplinks(c.DisableAf, c.FwMark, c.ListenPort)
+}
+
+func (t UplinkTable) uplinks(disabled conn.EnabledAf, fwmark uint32, port int) ([]conn.Uplink, error) {
+	af := disabled.Disalbed2Enabled()
+	if t.IsZero() {
+		return conn.DefaultUplinks(af, fwmark), nil
 	}
 	var uplinks []conn.Uplink
 	add := func(ipv6 bool, table map[uint8]UplinkInfo) error {
@@ -63,10 +72,10 @@ func (c *EdgeConfig) GetUplinks() ([]conn.Uplink, error) {
 			}
 			u := conn.Uplink{ID: id, Interface: info.Interface, FwMark: info.FwMark, Port: info.Port}
 			if u.FwMark == 0 {
-				u.FwMark = c.FwMark
+				u.FwMark = fwmark
 			}
 			if u.Port == 0 {
-				u.Port = uint16(c.ListenPort)
+				u.Port = uint16(port)
 			}
 			if info.Bind != "" {
 				u.Bind, err = netip.ParseAddr(info.Bind)
@@ -89,12 +98,12 @@ func (c *EdgeConfig) GetUplinks() ([]conn.Uplink, error) {
 		return nil
 	}
 	if af.IPv4 {
-		if err := add(false, c.Uplinks.V4); err != nil {
+		if err := add(false, t.V4); err != nil {
 			return nil, err
 		}
 	}
 	if af.IPv6 {
-		if err := add(true, c.Uplinks.V6); err != nil {
+		if err := add(true, t.V6); err != nil {
 			return nil, err
 		}
 	}

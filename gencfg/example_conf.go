@@ -59,21 +59,21 @@ func GetExampleEdgeConf(templatePath string, getDemo bool) (mtypes.EdgeConfig, e
 			LogNTP:      true,
 		},
 		DynamicRoute: mtypes.DynamicRouteInfo{
-			SendPingInterval:     16,
-			PeerAliveTimeout:     70,
-			TimeoutCheckInterval: 20,
-			ConnNextTry:          5,
-			AdditionalCost:       10,
-			DampingFilterRadius:  4,
-			SaveNewPeers:         true,
+			SendPingInterval:    16,
+			PeerAliveTimeout:    70,
+			ConnNextTry:         5,
+			AdditionalCost:      10,
+			DampingFilterRadius: 4,
+			SaveNewPeers:        true,
 			SuperNode: mtypes.SuperInfo{
-				UseSuperNode:         true,
-				PSKey:                "iPM8FXfnHVzwjguZHRW9bLNY+h7+B1O2oTJtktptQkI=",
-				EndpointV4:           "127.0.0.1:3000",
-				PubKeyV4:             "LJ8KKacUcIoACTGB/9Ed9w0osrJ3WWeelzpL2u4oUic=",
-				EndpointV6:           "[::1]:3000",
-				PubKeyV6:             "HCfL6YJtpJEGHTlJ2LgVXIWKB/K95P57LHTJ42ZG8VI=",
-				EndpointEdgeAPIUrl:   "http://127.0.0.1:3000/eg_api",
+				UseSuperNode: true,
+				Supernodes: []mtypes.SupernodeInfo{
+					{
+						PubKey:   "LJ8KKacUcIoACTGB/9Ed9w0osrJ3WWeelzpL2u4oUic=",
+						PSKey:    "iPM8FXfnHVzwjguZHRW9bLNY+h7+B1O2oTJtktptQkI=",
+						EndPoint: "127.0.0.1:3000",
+					},
+				},
 				SuperNodeInfoTimeout: 50,
 				SkipLocalIP:          false,
 				AdditionalLocalIP:    []string{"11.11.11.11:11111"},
@@ -85,7 +85,6 @@ func GetExampleEdgeConf(templatePath string, getDemo bool) (mtypes.EdgeConfig, e
 					StaticMode:                false,
 					JitterTolerance:           50,
 					JitterToleranceMultiplier: 1.1,
-					TimeoutCheckInterval:      5,
 					RecalculateCoolDown:       5,
 					ManualLatency: mtypes.DistTable{
 						mtypes.Vertex(1): {
@@ -160,28 +159,18 @@ func GetExampleEdgeConf(templatePath string, getDemo bool) (mtypes.EdgeConfig, e
 		},
 	}
 	if getDemo {
-		g, _ := path.NewGraph(3, false, mtypes.GraphRecalculateSetting{}, mtypes.NTPInfo{}, mtypes.LoggerInfo{})
-		g.UpdateLatency(1, 2, 0.5, 99999, 0, false, false)
-		g.UpdateLatency(2, 1, 0.5, 99999, 0, false, false)
-		g.UpdateLatency(2, 3, 0.5, 99999, 0, false, false)
-		g.UpdateLatency(3, 2, 0.5, 99999, 0, false, false)
-		g.UpdateLatency(2, 4, 0.5, 99999, 0, false, false)
-		g.UpdateLatency(4, 2, 0.5, 99999, 0, false, false)
-		g.UpdateLatency(3, 4, 0.5, 99999, 0, false, false)
-		g.UpdateLatency(4, 3, 0.5, 99999, 0, false, false)
-		g.UpdateLatency(5, 3, 0.5, 99999, 0, false, false)
-		g.UpdateLatency(3, 5, 0.5, 99999, 0, false, false)
-		g.UpdateLatency(6, 4, 0.5, 99999, 0, false, false)
-		g.UpdateLatency(4, 6, 0.5, 99999, 0, false, false)
-		_, _, next, _ := g.FloydWarshall(false)
+		var edges []path.Edge
+		for _, e := range [][2]mtypes.Vertex{{1, 2}, {2, 3}, {2, 4}, {3, 4}, {5, 3}, {6, 4}} {
+			edges = append(edges, path.Edge{Src: e[0], Dst: e[1], Latency: 0.5}, path.Edge{Src: e[1], Dst: e[0], Latency: 0.5})
+		}
+		_, next, _ := path.FloydWarshall(edges)
 		econfig.NextHopTable = next
 
 	} else {
 		econfig.Peers = []mtypes.PeerInfo{}
 		econfig.NextHopTable = make(mtypes.NextHopTable)
 		econfig.DynamicRoute.P2P.GraphRecalculateSetting.ManualLatency = make(mtypes.DistTable)
-		econfig.DynamicRoute.SuperNode.EndpointV4 = ""
-		econfig.DynamicRoute.SuperNode.EndpointV6 = ""
+		econfig.DynamicRoute.SuperNode.Supernodes = []mtypes.SupernodeInfo{}
 		econfig.DynamicRoute.SuperNode.AdditionalLocalIP = make([]string, 0)
 	}
 	return econfig, &fs.PathError{Path: "", Err: fmt.Errorf("no path provided")}
@@ -205,10 +194,8 @@ func GetExampleSuperConf(templatePath string, getDemo bool) (mtypes.SuperConfig,
 	sconfig = mtypes.SuperConfig{
 		NodeName:             "NodeSuper",
 		PostScript:           "",
-		PrivKeyV4:            "mL5IW0GuqbjgDeOJuPHBU2iJzBPNKhaNEXbIGwwYWWk=",
-		PrivKeyV6:            "+EdOKIoBp/EvIusHDsvXhV1RJYbyN3Qr8nxlz35wl3I=",
+		PrivKey:              "mL5IW0GuqbjgDeOJuPHBU2iJzBPNKhaNEXbIGwwYWWk=",
 		ListenPort:           3000,
-		ListenPort_EdgeAPI:   "3000",
 		ListenPort_ManageAPI: "3000",
 		API_Prefix:           "/eg_api",
 		LogLevel: mtypes.LoggerInfo{
@@ -219,10 +206,8 @@ func GetExampleSuperConf(templatePath string, getDemo bool) (mtypes.SuperConfig,
 			LogInternal: true,
 			LogNTP:      true,
 		},
-		RePushConfigInterval:  30,
 		PeerAliveTimeout:      70,
 		DampingFilterRadius:   4,
-		HttpPostInterval:      50,
 		SendPingInterval:      15,
 		ResetEndPointInterval: 600,
 		Passwords: mtypes.Passwords{
@@ -250,7 +235,6 @@ func GetExampleSuperConf(templatePath string, getDemo bool) (mtypes.SuperConfig,
 			},
 			JitterTolerance:           30,
 			JitterToleranceMultiplier: 1.01,
-			TimeoutCheckInterval:      5,
 			RecalculateCoolDown:       5,
 		},
 		NextHopTable: mtypes.NextHopTable{

@@ -467,7 +467,7 @@ func (e *Engine) updateReport(force bool, now time.Time) {
 		}
 		r.Links = append(r.Links, Link{n.ID, n.clock, n.advertised.latency, n.advertised.rtt})
 	}
-	if !r.equal(&e.report) {
+	if !r.Equal(&e.report) {
 		e.report = r
 		e.published = now
 	}

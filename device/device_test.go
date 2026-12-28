@@ -70,13 +70,11 @@ func newConfiguredNode(t *testing.T, config *mtypes.EdgeConfig, uplinks []conn.U
 	id := config.NodeID
 	config.Interface.MTU = DefaultMTU
 	config.DynamicRoute.PeerAliveTimeout = 70
-	graph, err := path.NewGraph(3, false, mtypes.GraphRecalculateSetting{}, mtypes.NTPInfo{}, mtypes.LoggerInfo{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	graph := path.NewGraph(mtypes.NTPInfo{}, mtypes.LoggerInfo{})
 	graph.SetNHTable(nh)
+	var err error
 	n := &testNode{id: id, tap: &testTap{in: make(chan []byte), out: make(chan []byte, 100), events: make(chan tap.Event, 1), closed: make(chan struct{})}}
-	n.Device, err = NewDevice(n.tap, id, conn.NewMultiBind(uplinks, 0), NewLogger(LogLevelSilent, ""), graph, false, "", config, nil, nil, "test")
+	n.Device, err = NewEdge(n.tap, conn.NewMultiBind(uplinks, 0), NewLogger(LogLevelSilent, ""), graph, "", config, "v0.4.7")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,9 +266,7 @@ func newP2PNode(t *testing.T, id mtypes.Vertex, trust string, isps ...uint8) *te
 	config.DynamicRoute.SendPingInterval = 1
 	config.DynamicRoute.P2P.UseP2P = true
 	config.DynamicRoute.P2P.TrustMode = trust
-	n := newConfiguredNode(t, config, loopbackUplinks(isps...), nil)
-	n.Device.Version = "v0.4.7"
-	return n
+	return newConfiguredNode(t, config, loopbackUplinks(isps...), nil)
 }
 
 // 2 and 3 only know 1, which has no endpoints. They find each other, on all uplinks.
@@ -283,7 +279,7 @@ func TestP2PDiscovery(t *testing.T) {
 	n2.know(t, n1, NoisePresharedKey{}, true)
 	n3.know(t, n1, NoisePresharedKey{}, true)
 	for _, n := range []*testNode{n1, n2, n3} {
-		n.Chan_Device_Initialized <- struct{}{}
+		n.Start()
 	}
 	waitFor(t, "connection between 2 and 3", func() bool {
 		peer := n2.LookupPeer(n3.publicKey)
@@ -305,7 +301,7 @@ func TestP2PListedOnly(t *testing.T) {
 	n2.know(t, n1, NoisePresharedKey{}, true)
 	n3.know(t, n1, NoisePresharedKey{}, true)
 	for _, n := range []*testNode{n1, n2, n3} {
-		n.Chan_Device_Initialized <- struct{}{}
+		n.Start()
 	}
 	waitFor(t, "routes", func() bool { return n2.graph.Next(2, 3) == 1 && n3.graph.Next(3, 2) == 1 })
 	exchange(t, "listed", 0xff, n3, n1)
@@ -317,18 +313,4 @@ func TestP2PListedOnly(t *testing.T) {
 		t.Error("2 added 3")
 	}
 	exchange(t, "from 1", 0xff, n1, n2)
-}
-
-func TestCompareVersion(t *testing.T) {
-	for _, c := range []struct {
-		a, b string
-		same bool
-	}{
-		{"v0.4.0", "v0.4.0", true}, {"v0.4.0", "v0.4.12", true}, {"v0.4.1-5-gabcdef0", "v0.4.0", true}, {"v0.4", "0.4.3", true},
-		{"v0.4.0", "v0.5.0", false}, {"v0.4.0", "v1.4.0", false}, {"v0.3.5-f6", "v0.4.0", false}, {"dummy", "dummy", true}, {"dummy", "v0.4.0", false}, {"v0.300.0", "v0.44.0", false},
-	} {
-		if compareVersion(c.a, c.b) != c.same {
-			t.Errorf("%v %v", c.a, c.b)
-		}
-	}
 }

@@ -6,7 +6,6 @@
 package device
 
 import (
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"sync"
@@ -43,135 +42,120 @@ type Device struct {
 		SuperPeer map[NoisePublicKey]*Peer
 	}
 
-	state_hashes mtypes.StateHash
+	EdgeConfigPath string
+	EdgeConfig     *mtypes.EdgeConfig // empty for a supernode
 
-	event_tryendpoint chan struct{}
-	control           chan controlMsg
+	IsSuperNode    bool
+	ID             mtypes.Vertex
+	graph          *path.IG
+	l2fib          sync.Map // tap.MacAddress -> IdAndTime
+	LogLevel       mtypes.LoggerInfo
+	mesh           *mesh          // only edges, nil in static mode
+	controlHandler ControlHandler // only supernodes
 
-	EdgeConfigPath  string
-	EdgeConfig      *mtypes.EdgeConfig
-	SuperConfigPath string
-	SuperConfig     *mtypes.SuperConfig
-
-	Chan_server_register    chan mtypes.RegisterMsg
-	Chan_server_pong        chan mtypes.PongMsg
-	Chan_Device_Initialized chan struct{}
-	Chan_SendPingStart      chan struct{}
-	Chan_SendRegisterStart  chan struct{}
-	Chan_HttpPostStart      chan struct{}
-
-	IsSuperNode bool
-	ID          mtypes.Vertex
-	graph       *path.IG
-	l2fib       sync.Map // tap.MacAddress -> IdAndTime
-	LogLevel    mtypes.LoggerInfo
-	p2p         *p2p // nil if it is not enabled
+	peerAliveTimeout atomic.Int64 // time.Duration
+	resetInterval    time.Duration
 
 	linkSettings linkSettings
 	Version      string
-
-	HttpPostCount uint64
-	JWTSecret     mtypes.JWTSecret
 
 	tap    tap.Device
 	closed chan int
 	log    *Logger
 }
 
+// ControlHandler processes a message of an edge. msg is only valid until it returns. reply uses the
+// link the message came from. It runs concurrently, and must not remove peers.
+type ControlHandler func(peer *Peer, msg []byte, reply func(msg []byte)) error
+
 type IdAndTime struct {
 	ID   mtypes.Vertex
 	Time time.Time
 }
 
-func NewDevice(tapDevice tap.Device, id mtypes.Vertex, bind *conn.MultiBind, logger *Logger, graph *path.IG, IsSuperNode bool, configpath string, econfig *mtypes.EdgeConfig, sconfig *mtypes.SuperConfig, superevents *mtypes.SUPER_Events, version string) (*Device, error) {
-	device := new(Device)
+// NewEdge returns a node which forwards the frames of tapDevice.
+func NewEdge(tapDevice tap.Device, bind *conn.MultiBind, logger *Logger, graph *path.IG, configPath string, config *mtypes.EdgeConfig, version string) (*Device, error) {
+	device := &Device{
+		ID: config.NodeID, tap: tapDevice, bind: bind, log: logger, graph: graph, Version: version,
+		EdgeConfigPath: configPath, EdgeConfig: config, LogLevel: config.LogLevel,
+		resetInterval: mtypes.S2TD(config.ResetEndPointInterval),
+	}
+	device.SetAliveTimeout(mtypes.S2TD(config.DynamicRoute.PeerAliveTimeout))
+	return device, device.open(&config.LinkSelect)
+}
+
+// NewSuper returns a supernode. It has no interface and only exchanges control messages.
+func NewSuper(bind *conn.MultiBind, logger *Logger, config *mtypes.SuperConfig, handler ControlHandler) (*Device, error) {
+	dummy, err := tap.CreateDummyTAP()
+	if err != nil {
+		return nil, err
+	}
+	device := &Device{
+		ID: mtypes.NodeID_SuperNode, IsSuperNode: true, tap: dummy, bind: bind, log: logger,
+		EdgeConfig: &mtypes.EdgeConfig{}, LogLevel: config.LogLevel, controlHandler: handler,
+		resetInterval: mtypes.S2TD(config.ResetEndPointInterval),
+	}
+	device.SetAliveTimeout(mtypes.S2TD(config.PeerAliveTimeout))
+	return device, device.open(&config.LinkSelect)
+}
+
+func (device *Device) open(selectInfo *mtypes.LinkSelectInfo) (err error) {
 	device.closed = make(chan int)
-	device.log = logger
-	device.bind = bind
-	device.tap = tapDevice
 	device.peers.keyMap = make(map[NoisePublicKey]*Peer)
 	device.peers.IDMap = make(map[mtypes.Vertex]*Peer)
 	device.peers.SuperPeer = make(map[NoisePublicKey]*Peer)
-	device.IsSuperNode = IsSuperNode
-	device.ID = id
-	device.graph = graph
-	device.Version = version
-	device.JWTSecret = mtypes.ByteSlice2Byte32(mtypes.RandomBytes(32, []byte(fmt.Sprintf("%v", time.Now()))))
-
-	device.state_hashes.NhTable.Store("")
-	device.state_hashes.Peer.Store("")
-	device.state_hashes.SuperParam.Store("")
-
-	device.Chan_Device_Initialized = make(chan struct{}, 1<<5)
-	device.control = make(chan controlMsg, 1<<10)
-	if IsSuperNode {
-		device.SuperConfigPath = configpath
-		device.SuperConfig = sconfig
-		device.EdgeConfig = &mtypes.EdgeConfig{}
-		device.EdgeConfig.Interface.MTU = DefaultMTU
-		device.EdgeConfig.DynamicRoute.PeerAliveTimeout = device.SuperConfig.PeerAliveTimeout
-		device.Chan_server_pong = superevents.Event_server_pong
-		device.Chan_server_register = superevents.Event_server_register
-		device.LogLevel = sconfig.LogLevel
-	} else {
-		device.EdgeConfigPath = configpath
-		device.EdgeConfig = econfig
-		device.SuperConfig = &mtypes.SuperConfig{}
-		device.event_tryendpoint = make(chan struct{}, 1<<6)
-		device.Chan_SendPingStart = make(chan struct{}, 1<<5)
-		device.Chan_SendRegisterStart = make(chan struct{}, 1<<5)
-		device.Chan_HttpPostStart = make(chan struct{}, 1<<5)
-		device.LogLevel = econfig.LogLevel
-		device.SuperConfig.DampingFilterRadius = device.EdgeConfig.DynamicRoute.DampingFilterRadius
+	if device.linkSettings, err = newLinkSettings(selectInfo); err != nil {
+		return fmt.Errorf("LinkSelect: %w", err)
 	}
-	var err error
-	if device.linkSettings, err = newLinkSettings(&device.EdgeConfig.LinkSelect); err != nil {
-		return nil, fmt.Errorf("LinkSelect: %w", err)
-	}
-
-	mtu, err := tapDevice.MTU()
+	mtu, err := device.tap.MTU()
 	if err != nil || mtu <= 0 {
 		mtu = DefaultMTU
 	}
-	bind.Logf = logger.Errorf
-	bind.OnChange = device.uplinkChanged
-	device.wg = wg.NewDevice(newNoTUN(mtu+ethernetHeaderLen+path.EgHeaderLen), bind, logger)
+	device.bind.Logf = device.log.Errorf
+	device.bind.OnChange = device.uplinkChanged
+	device.wg = wg.NewDevice(newNoTUN(mtu+ethernetHeaderLen+path.EgHeaderLen), device.bind, device.log)
 	device.wg.SetLinkHandler(device)
 
-	go device.routineControl()
-	go func() {
-		<-device.Chan_Device_Initialized
-		if device.LogLevel.LogInternal {
-			fmt.Printf("Internal: initialized, start background loops\n")
-		}
-		if IsSuperNode {
-			go device.RoutineResetEndpoint()
-		} else {
-			go device.RoutineTryReceivedEndpoint()
-			go device.RoutineDetectOfflineAndTryNextEndpoint()
-			go device.RoutineRegister(device.Chan_SendRegisterStart)
-			go device.RoutineSendPing(device.Chan_SendPingStart)
-			if device.p2p != nil {
-				go device.p2p.run()
-			}
-			go device.RoutineSaveEndpoints()
-			go device.RoutineResetEndpoint()
-			go device.RoutineClearL2FIB()
-			go device.RoutinePostPeerInfo(device.Chan_HttpPostStart)
-		}
-	}()
 	go device.routineReadFromTAP()
 	go device.routineTAPEvents()
 	go device.routineProbeLinks()
-	return device, nil
+	return nil
+}
+
+// Start starts the background loops, after all peers were added.
+func (device *Device) Start() {
+	if device.LogLevel.LogInternal {
+		fmt.Printf("Internal: initialized, start background loops\n")
+	}
+	go device.routineResetEndpoints(device.resetInterval)
+	if device.IsSuperNode {
+		return
+	}
+	if device.mesh != nil {
+		go device.mesh.run()
+	}
+	go device.routineSaveEndpoints()
+	go device.routineClearL2FIB()
+}
+
+func (device *Device) aliveTimeout() time.Duration {
+	return time.Duration(device.peerAliveTimeout.Load())
+}
+
+// SetAliveTimeout sets how long a silent peer is considered alive.
+func (device *Device) SetAliveTimeout(d time.Duration) { device.peerAliveTimeout.Store(int64(d)) }
+
+// exit makes Wait return this code.
+func (device *Device) exit(code int) {
+	go func() { device.closed <- code }()
 }
 
 // SetPrivateKey must be called before adding peers.
 func (device *Device) SetPrivateKey(sk NoisePrivateKey) error {
 	device.publicKey = sk.PublicKey()
-	if !device.IsSuperNode && device.EdgeConfig.DynamicRoute.P2P.UseP2P {
+	if route := &device.EdgeConfig.DynamicRoute; route.P2P.UseP2P || route.SuperNode.UseSuperNode {
 		var err error
-		if device.p2p, err = newP2P(device, sk); err != nil {
+		if device.mesh, err = newMesh(device, sk); err != nil {
 			return err
 		}
 	}
@@ -186,6 +170,9 @@ func (device *Device) Close() {
 	device.tap.Close()
 	device.wg.Close()
 }
+
+// IsOpen reports whether Close was not called yet.
+func (device *Device) IsOpen() bool { return !device.isClosed.Load() }
 
 // Wait returns a channel which receives an exit code when the node should stop.
 func (device *Device) Wait() chan int {
@@ -231,25 +218,10 @@ func (device *Device) LookupPeer(pk NoisePublicKey) *Peer {
 	return device.peers.keyMap[pk]
 }
 
-func (device *Device) LookupPeerByStr(pks string) *Peer {
-	var pk NoisePublicKey
-	sk_slice, _ := base64.StdEncoding.DecodeString(pks)
-	copy(pk[:], sk_slice)
-	return device.LookupPeer(pk)
-}
-
 func (device *Device) lookupPeerByID(id mtypes.Vertex) *Peer {
 	device.peers.RLock()
 	defer device.peers.RUnlock()
 	return device.peers.IDMap[id]
-}
-
-func (device *Device) GetConnurl(v mtypes.Vertex) string {
-	peer := device.lookupPeerByID(v)
-	if peer == nil {
-		return ""
-	}
-	return peer.GetEndpointDstStr()
 }
 
 // edgePeers returns a snapshot of all peers except supernodes.
@@ -326,12 +298,6 @@ func (device *Device) removePeer(peer *Peer) {
 	}
 	device.peers.Unlock()
 	peer.stop()
-}
-
-func (device *Device) RemovePeerByID(id mtypes.Vertex) {
-	if peer := device.lookupPeerByID(id); peer != nil {
-		device.removePeer(peer)
-	}
 }
 
 func (device *Device) RemovePeer(pk NoisePublicKey) {

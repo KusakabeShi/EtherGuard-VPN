@@ -78,7 +78,7 @@ func Str2PSKey(k string) (NoisePresharedKey, error) {
 }
 
 func RandomKeyPair() (pri NoisePrivateKey, pub NoisePublicKey) {
-	pri = mtypes.ByteSlice2Byte32(mtypes.RandomBytes(32, make([]byte, 32)))
+	pri = [32]byte(mtypes.RandomBytes(32, make([]byte, 32)))
 	// Like "wg genkey", so that wg shows the same key.
 	pri[0] &= 248
 	pri[31] = (pri[31] & 127) | 64
@@ -86,7 +86,7 @@ func RandomKeyPair() (pri NoisePrivateKey, pub NoisePublicKey) {
 }
 
 func RandomPSK() (pk NoisePresharedKey) {
-	return mtypes.ByteSlice2Byte32(mtypes.RandomBytes(32, make([]byte, 32)))
+	return [32]byte(mtypes.RandomBytes(32, make([]byte, 32)))
 }
 
 type VPair struct {
@@ -112,14 +112,4 @@ func (D *PSKDB) GetPSK(s mtypes.Vertex, d mtypes.Vertex) (psk NoisePresharedKey)
 		return pski.(NoisePresharedKey)
 	}
 	return pski.(NoisePresharedKey)
-}
-
-func (D *PSKDB) DelNode(n mtypes.Vertex) {
-	D.db.Range(func(key, value any) bool {
-		vp := key.(VPair)
-		if vp.s == n || vp.d == n {
-			D.db.Delete(vp)
-		}
-		return true
-	})
 }

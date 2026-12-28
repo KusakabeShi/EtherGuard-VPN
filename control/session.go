@@ -113,6 +113,9 @@ type download struct {
 
 // Session is the connection with one node. All methods may be called concurrently.
 type Session struct {
+	// Reject may be set by a supernode. It returns why it doesn't want an edge with this status, or "".
+	Reject func(remote Status) (reason string, code int)
+
 	version [2]uint8
 	accept  []Kind
 	maxSize int
@@ -215,6 +218,9 @@ func (s *Session) Hello() []byte {
 func (s *Session) hello(reply, push bool) []byte {
 	s.count++
 	h := hello{Session: s.id, Count: s.count, Reply: reply, Status: s.status}
+	if s.Reject != nil && !s.heard.IsZero() && h.Status.Error == "" {
+		h.Status.Error, h.Status.Code = s.Reject(s.remote.Status)
+	}
 	for kind := Kind(1); kind < kinds; kind++ {
 		if o := s.offers[kind]; o != nil {
 			h.Offers = append(h.Offers, ref{kind, o.version, len(o.wire), push && s.pushes(kind)})

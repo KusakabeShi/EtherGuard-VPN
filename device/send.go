@@ -62,7 +62,7 @@ func (device *Device) sendOn(link *Link, usage path.Usage, ttl uint8, packet []b
 	elem := device.wg.NewOutboundElement()
 	buf := elem.Buffer()[packetOffset:]
 	copy(buf, packet[:path.EgHeaderLen])
-	header, _ := path.NewEgHeader(buf[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
+	header, _ := path.NewEgHeader(buf[:path.EgHeaderLen])
 	header.SetTTL(ttl)
 	size := path.EgHeaderLen
 	if seq != 0 {
@@ -80,10 +80,10 @@ func (device *Device) logSend(link *Link, usage path.Usage, ttl uint8, packet []
 	if (normal && !device.LogLevel.LogNormal) || (!normal && !device.LogLevel.LogControl) {
 		return
 	}
-	header, _ := path.NewEgHeader(packet[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
+	header, _ := path.NewEgHeader(packet[:path.EgHeaderLen])
 	src, dst := header.GetSrc(), header.GetDst()
 	if !normal {
-		fmt.Printf("Control: Send %v S:%v D:%v TTL:%v To:%v IP:%v Link:%v\n", device.sprint_received(usage, packet[path.EgHeaderLen:]), src.ToString(), dst.ToString(), ttl, link.peer.ID.ToString(), link.dst(), link)
+		fmt.Printf("Control: Send %v S:%v D:%v TTL:%v To:%v IP:%v Link:%v\n", describe(usage, packet[path.EgHeaderLen:]), src.ToString(), dst.ToString(), ttl, link.peer.ID.ToString(), link.dst(), link)
 	} else if src == device.ID {
 		fmt.Printf("Normal: Send Len:%v S:%v D:%v TTL:%v To:%v IP:%v Link:%v:\n", len(packet)-path.EgHeaderLen, src.ToString(), dst.ToString(), ttl, link.peer.ID.ToString(), link.dst(), link)
 		if device.LogLevel.DumpNormal {
@@ -98,13 +98,6 @@ func (device *Device) BoardcastPacket(skip_list map[mtypes.Vertex]bool, usage pa
 		if should_send && !skip_list[node_id] {
 			device.SendPacket(device.lookupPeerByID(node_id), usage, ttl, packet)
 		}
-	}
-}
-
-// SpreadPacket sends a packet to all peers no matter if they are alive.
-func (device *Device) SpreadPacket(usage path.Usage, ttl uint8, packet []byte) {
-	for _, peer_out := range device.edgePeers() {
-		device.SendPacket(peer_out, usage, ttl, packet)
 	}
 }
 
@@ -125,14 +118,23 @@ func (device *Device) TransitBoardcastPacket(src_nodeID mtypes.Vertex, in_id mty
 	}
 }
 
-// Send2Super sends a packet to all supernodes.
-func (device *Device) Send2Super(usage path.Usage, ttl uint8, packet []byte) {
-	if device.EdgeConfig.DynamicRoute.SuperNode.UseSuperNode {
-		for _, peer_out := range device.superPeers() {
-			device.SendPacket(peer_out, usage, ttl, packet)
-		}
+// sendControl sends a message of the protocol between edges and supernodes. Without a link, it uses the best one.
+func (peer *Peer) sendControl(link *Link, msg []byte) {
+	device := peer.device
+	buf := make([]byte, path.EgHeaderLen+len(msg))
+	header, _ := path.NewEgHeader(buf[:path.EgHeaderLen])
+	header.SetSrc(device.ID)
+	header.SetDst(peer.ID)
+	copy(buf[path.EgHeaderLen:], msg)
+	if link != nil {
+		device.sendOn(link, path.Control, 0, buf, 0)
+	} else {
+		device.SendPacket(peer, path.Control, 0, buf)
 	}
 }
+
+// SendControl sends a message to an edge.
+func (peer *Peer) SendControl(msg []byte) { peer.sendControl(nil, msg) }
 
 // routineReadFromTAP sends the frames of the local interface.
 func (device *Device) routineReadFromTAP() {
@@ -171,7 +173,7 @@ func (device *Device) routineReadFromTAP() {
 				dst_nodeID = val.(IdAndTime).ID
 			}
 		}
-		header, _ := path.NewEgHeader(packet[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
+		header, _ := path.NewEgHeader(packet[:path.EgHeaderLen])
 		header.SetSrc(device.ID)
 		header.SetDst(dst_nodeID)
 		ttl := device.EdgeConfig.DefaultTTL

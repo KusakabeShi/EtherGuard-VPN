@@ -10,8 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"sort"
-	"strings"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -76,16 +75,6 @@ func (b *MultiBind) Uplinks() []UplinkID {
 		ids[i] = s.ID
 	}
 	return ids
-}
-
-// Port returns the listen port of the first uplink of this address family, 0 if there is none.
-func (b *MultiBind) Port(ipv6 bool) uint16 {
-	for _, s := range b.sockets {
-		if s.ID.IsIPv6() == ipv6 {
-			return b.UplinkPort(s.ID)
-		}
-	}
-	return 0
 }
 
 // UplinkPort returns the listen port of an uplink.
@@ -352,18 +341,36 @@ func (s *uplinkSocket) localAddrs() string {
 	if s.Bind.IsValid() {
 		return ""
 	}
+	return fmt.Sprint(s.addrs())
+}
+
+func (s *uplinkSocket) addrs() (list []netip.Addr) {
 	var addrs []net.Addr
 	if s.Interface == "" {
 		addrs, _ = net.InterfaceAddrs()
 	} else if iface, err := net.InterfaceByName(s.Interface); err == nil {
 		addrs, _ = iface.Addrs()
 	}
-	var list []string
 	for _, a := range addrs {
 		if n, ok := a.(*net.IPNet); ok && (n.IP.To4() == nil) == s.ID.IsIPv6() && !n.IP.IsLinkLocalUnicast() {
-			list = append(list, n.IP.String())
+			if addr, ok := netip.AddrFromSlice(n.IP); ok {
+				list = append(list, addr.Unmap())
+			}
 		}
 	}
-	sort.Strings(list)
-	return strings.Join(list, " ")
+	slices.SortFunc(list, netip.Addr.Compare)
+	return
+}
+
+// FixedAddrs returns the local addresses of an uplink which is bound to an address or an interface.
+// For other uplinks the system chooses the address, so it returns nil.
+func (b *MultiBind) FixedAddrs(id UplinkID) []netip.Addr {
+	s := b.byID[id]
+	if s.Bind.IsValid() {
+		return []netip.Addr{s.Bind}
+	}
+	if s.Interface == "" {
+		return nil
+	}
+	return s.addrs()
 }

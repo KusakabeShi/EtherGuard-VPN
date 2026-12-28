@@ -10,12 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/signal"
-	"strings"
 	"syscall"
-
-	"github.com/google/shlex"
 
 	"github.com/KusakabeSi/EtherGuard-VPN/conn"
 	"github.com/KusakabeSi/EtherGuard-VPN/device"
@@ -51,27 +47,10 @@ func Edge(configPath string, useUAPI bool, printExample bool) (err error) {
 	if len(NodeName) > 32 {
 		return errors.New("Node name can't longer than 32 :" + NodeName)
 	}
-	var logLevel int
-	switch econfig.LogLevel.LogLevel {
-	case "verbose", "debug":
-		logLevel = device.LogLevelVerbose
-	case "error":
-		logLevel = device.LogLevelError
-	case "silent":
-		logLevel = device.LogLevelSilent
-	default:
-		logLevel = device.LogLevelError
+	if err := econfig.DynamicRoute.SuperNode.Check(); err != nil {
+		return err
 	}
-	logger := device.NewLogger(
-		logLevel,
-		fmt.Sprintf("(%s) ", NodeName),
-	)
-
-	if err != nil {
-		logger.Errorf("UAPI listen error: %v", err)
-		os.Exit(ExitSetupFailed)
-		return
-	}
+	logger := newLogger(econfig.LogLevel.LogLevel, NodeName)
 
 	var thetap tap.Device
 	// open TUN device (or use supplied fd)
@@ -114,10 +93,7 @@ func Edge(configPath string, useUAPI bool, printExample bool) (err error) {
 		econfig.DynamicRoute.NTPConfig.UseNTP = false // NTP in static mode is useless
 		econfig.LogLevel.LogNTP = false
 	}
-	graph, err := path.NewGraph(3, false, econfig.DynamicRoute.P2P.GraphRecalculateSetting, econfig.DynamicRoute.NTPConfig, econfig.LogLevel)
-	if err != nil {
-		return err
-	}
+	graph := path.NewGraph(econfig.DynamicRoute.NTPConfig, econfig.LogLevel)
 	graph.SetNHTable(econfig.NextHopTable)
 
 	EnabledAf := econfig.DisableAf.Disalbed2Enabled()
@@ -125,16 +101,7 @@ func Edge(configPath string, useUAPI bool, printExample bool) (err error) {
 	if err != nil {
 		return err
 	}
-	if econfig.DynamicRoute.SuperNode.UseSuperNode {
-		for _, u := range uplinks {
-			if u.ID.ISP() != 1 {
-				// The other nodes would learn the address, but not the ISP number.
-				return fmt.Errorf("uplink %v: only ISP 1 is supported in super mode", u.ID)
-			}
-		}
-	}
-
-	the_device, err := device.NewDevice(thetap, econfig.NodeID, conn.NewMultiBind(uplinks, uint16(econfig.ListenPort)), logger, graph, false, configPath, &econfig, nil, nil, Version)
+	the_device, err := device.NewEdge(thetap, conn.NewMultiBind(uplinks, uint16(econfig.ListenPort)), logger, graph, configPath, &econfig, Version)
 	if err != nil {
 		return err
 	}
@@ -154,70 +121,9 @@ func Edge(configPath string, useUAPI bool, printExample bool) (err error) {
 	}
 
 	if econfig.DynamicRoute.SuperNode.UseSuperNode {
-		S4 := true
-		S6 := true
-		if econfig.DynamicRoute.SuperNode.EndpointV4 != "" && EnabledAf.IPv4 {
-			pk, err := device.Str2PubKey(econfig.DynamicRoute.SuperNode.PubKeyV4)
-			if err != nil {
-				fmt.Println("Error decode base64 ", err)
-				return err
-			}
-			psk, err := device.Str2PSKey(econfig.DynamicRoute.SuperNode.PSKey)
-			if err != nil {
-				fmt.Println("Error decode base64 ", err)
-				return err
-			}
-			peer, err := the_device.NewPeer(pk, mtypes.NodeID_SuperNode, true, 0)
-			if err != nil {
-				return err
-			}
-			peer.SetPSK(psk)
-			StaticSuper := true
-			sc := econfig.DynamicRoute.SuperNode.EndpointV4
-			if strings.Contains(sc, ":") {
-				i := strings.LastIndex(sc, ":")
-				sch := sc[:i]
-				if sch == "127.0.0.1" {
-					StaticSuper = false
-				}
-			}
-			err = peer.SetEndpointFromConnURL(econfig.DynamicRoute.SuperNode.EndpointV4, EnabledAf.GetOnly4(), StaticSuper)
-			if err != nil {
-				logger.Errorf("Failed to set endpoint for supernode v4 %v: %v", econfig.DynamicRoute.SuperNode.EndpointV4, err)
-				S4 = false
-			}
-		}
-		if econfig.DynamicRoute.SuperNode.EndpointV6 != "" && EnabledAf.IPv6 {
-			pk, err := device.Str2PubKey(econfig.DynamicRoute.SuperNode.PubKeyV6)
-			if err != nil {
-				fmt.Println("Error decode base64 ", err)
-			}
-			psk, err := device.Str2PSKey(econfig.DynamicRoute.SuperNode.PSKey)
-			if err != nil {
-				fmt.Println("Error decode base64 ", err)
-				return err
-			}
-			peer, err := the_device.NewPeer(pk, mtypes.NodeID_SuperNode, true, 0)
-			if err != nil {
-				return err
-			}
-			peer.SetPSK(psk)
-			StaticSuper := true
-			sc := econfig.DynamicRoute.SuperNode.EndpointV6
-			if strings.Contains(sc, ":") {
-				i := strings.LastIndex(sc, ":")
-				sch := sc[:i]
-				if sch == "[::1]" {
-					StaticSuper = false
-				}
-			}
-			err = peer.SetEndpointFromConnURL(econfig.DynamicRoute.SuperNode.EndpointV6, EnabledAf.GetOnly6(), StaticSuper)
-			if err != nil {
-				logger.Errorf("Failed to set endpoint for supernode v6 %v: %v", econfig.DynamicRoute.SuperNode.EndpointV6, err)
-				S6 = false
-			}
-			if !(S4 || S6) {
-				return errors.New("failed to connect to supernode")
+		for i := range econfig.DynamicRoute.SuperNode.Supernodes {
+			if err := the_device.AddSupernode(&econfig.DynamicRoute.SuperNode.Supernodes[i], EnabledAf); err != nil {
+				return fmt.Errorf("supernode %d: %w", i+1, err)
 			}
 		}
 	}
@@ -251,24 +157,8 @@ func Edge(configPath string, useUAPI bool, printExample bool) (err error) {
 		envs["EG_INTERFACE_MAC_PREFIX"] = econfig.Interface.MacAddrPrefix
 		envs["EG_INTERFACE_MAC_ADDR"] = MacAddr.String()
 
-		cmdarg, err := shlex.Split(econfig.PostScript)
-		if err != nil {
-			return fmt.Errorf("error parse PostScript %v", err)
-		}
-		if econfig.LogLevel.LogInternal {
-			fmt.Printf("PostScript: exec.Command(%v)\n", cmdarg)
-		}
-		cmd := exec.Command(cmdarg[0], cmdarg[1:]...)
-		cmd.Env = os.Environ()
-		for k, v := range envs {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("exec.Command(%v) failed with %v", cmdarg, err)
-		}
-		if econfig.LogLevel.LogInternal {
-			fmt.Printf("PostScript output: %s\n", string(out))
+		if err := runPostScript(econfig.PostScript, envs, econfig.LogLevel.LogInternal); err != nil {
+			return err
 		}
 	}
 
@@ -276,8 +166,7 @@ func Edge(configPath string, useUAPI bool, printExample bool) (err error) {
 	signal.Notify(term, syscall.SIGTERM)
 	signal.Notify(term, os.Interrupt)
 
-	the_device.Chan_Device_Initialized <- struct{}{}
-	mtypes.SdNotify(false, mtypes.SdNotifyReady)
+	the_device.Start()
 	SdNotify, err := mtypes.SdNotify(false, mtypes.SdNotifyReady)
 	if econfig.LogLevel.LogInternal {
 		fmt.Printf("Internal: SdNotify:%v err:%v\n", SdNotify, err)

@@ -1,9 +1,9 @@
 package mtypes
 
 import (
+	"errors"
 	"math"
 	"strconv"
-	"sync/atomic"
 
 	"github.com/KusakabeSi/EtherGuard-VPN/conn"
 )
@@ -43,16 +43,14 @@ type EdgeConfig struct {
 type SuperConfig struct {
 	NodeName                string                  `yaml:"NodeName"`
 	PostScript              string                  `yaml:"PostScript"`
-	PrivKeyV4               string                  `yaml:"PrivKeyV4"`
-	PrivKeyV6               string                  `yaml:"PrivKeyV6"`
+	PrivKey                 string                  `yaml:"PrivKey"`
 	ListenPort              int                     `yaml:"ListenPort"`
-	ListenPort_EdgeAPI      string                  `yaml:"ListenPort_EdgeAPI"`
 	ListenPort_ManageAPI    string                  `yaml:"ListenPort_ManageAPI"`
+	API_Prefix              string                  `yaml:"API_Prefix"`
 	FwMark                  uint32                  `yaml:"FwMark"`
 	DisableAf               conn.EnabledAf          `yaml:"DisabledAf"`
-	API_Prefix              string                  `yaml:"API_Prefix"`
-	RePushConfigInterval    float64                 `yaml:"RePushConfigInterval"`
-	HttpPostInterval        float64                 `yaml:"HttpPostInterval"`
+	Uplinks                 UplinkTable             `yaml:"Uplinks,omitempty"`
+	LinkSelect              LinkSelectInfo          `yaml:"LinkSelect,omitempty"`
 	PeerAliveTimeout        float64                 `yaml:"PeerAliveTimeout"`
 	SendPingInterval        float64                 `yaml:"SendPingInterval"`
 	DampingFilterRadius     uint64                  `yaml:"DampingFilterRadius"`
@@ -62,8 +60,21 @@ type SuperConfig struct {
 	NextHopTable            NextHopTable            `yaml:"NextHopTable"`
 	EdgeTemplate            string                  `yaml:"EdgeTemplate"`
 	UsePSKForInterEdge      bool                    `yaml:"UsePSKForInterEdge"`
+	PSKSecret               string                  `yaml:"PSKSecret,omitempty"` // must be the same on all supernodes
 	ResetEndPointInterval   float64                 `yaml:"ResetEndPointInterval"`
 	Peers                   []SuperPeerInfo         `yaml:"Peers"`
+
+	// Settings from before v0.4.0
+	PrivKeyV4 string `yaml:"PrivKeyV4,omitempty"`
+	PrivKeyV6 string `yaml:"PrivKeyV6,omitempty"`
+}
+
+// Check returns an error if the config is for an older version.
+func (c *SuperConfig) Check() error {
+	if c.PrivKeyV4+c.PrivKeyV6 != "" {
+		return errors.New("PrivKeyV4 and PrivKeyV6 were replaced by PrivKey in v0.4.0. All edges need its public key in Supernodes")
+	}
+	return nil
 }
 
 type Passwords struct {
@@ -124,7 +135,9 @@ type SuperPeerInfo struct {
 	AdditionalCost float64 `yaml:"AdditionalCost"`
 	SkipLocalIP    bool    `yaml:"SkipLocalIP"`
 	EndPoint       string  `yaml:"EndPoint"`
-	ExternalIP     string  `yaml:"ExternalIP"`
+	ExternalIP     string  `yaml:"ExternalIP"` // of ISP 1
+
+	Endpoints EndpointTable `yaml:"Endpoints,omitempty"` // takes precedence over EndPoint
 }
 
 type LoggerInfo struct {
@@ -155,7 +168,6 @@ func (v *Vertex) ToString() string {
 type DynamicRouteInfo struct {
 	SendPingInterval     float64   `yaml:"SendPingInterval"`
 	PeerAliveTimeout     float64   `yaml:"PeerAliveTimeout"`
-	TimeoutCheckInterval float64   `yaml:"TimeoutCheckInterval"`
 	ConnNextTry          float64   `yaml:"ConnNextTry"`
 	AdditionalCost       float64   `yaml:"AdditionalCost"`
 	DampingFilterRadius  uint64    `yaml:"DampingFilterRadius"`
@@ -174,16 +186,38 @@ type NTPInfo struct {
 }
 
 type SuperInfo struct {
-	UseSuperNode         bool     `yaml:"UseSuperNode"`
-	PSKey                string   `yaml:"PSKey"`
-	EndpointV4           string   `yaml:"EndpointV4"`
-	PubKeyV4             string   `yaml:"PubKeyV4"`
-	EndpointV6           string   `yaml:"EndpointV6"`
-	PubKeyV6             string   `yaml:"PubKeyV6"`
-	EndpointEdgeAPIUrl   string   `yaml:"EndpointEdgeAPIUrl"`
-	SkipLocalIP          bool     `yaml:"SkipLocalIP"`
-	AdditionalLocalIP    []string `yaml:"AdditionalLocalIP"`
-	SuperNodeInfoTimeout float64  `yaml:"SuperNodeInfoTimeout"`
+	UseSuperNode         bool            `yaml:"UseSuperNode"`
+	Supernodes           []SupernodeInfo `yaml:"Supernodes"`
+	SkipLocalIP          bool            `yaml:"SkipLocalIP"`
+	AdditionalLocalIP    []string        `yaml:"AdditionalLocalIP"`
+	SuperNodeInfoTimeout float64         `yaml:"SuperNodeInfoTimeout"`
+
+	// Settings from before v0.4.0
+	PubKeyV4           string `yaml:"PubKeyV4,omitempty"`
+	PubKeyV6           string `yaml:"PubKeyV6,omitempty"`
+	EndpointEdgeAPIUrl string `yaml:"EndpointEdgeAPIUrl,omitempty"`
+}
+
+// SupernodeInfo tells an edge how to connect with a supernode.
+type SupernodeInfo struct {
+	PubKey    string        `yaml:"PubKey"`
+	PSKey     string        `yaml:"PSKey"`
+	EndPoint  string        `yaml:"EndPoint"` // ISP 1 of the supernode, in each address family it resolves to
+	Endpoints EndpointTable `yaml:"Endpoints,omitempty"`
+}
+
+// Check returns an error if the config is for an older version or incomplete.
+func (s *SuperInfo) Check() error {
+	if !s.UseSuperNode {
+		return nil
+	}
+	if s.PubKeyV4+s.PubKeyV6+s.EndpointEdgeAPIUrl != "" {
+		return errors.New("PubKeyV4, PubKeyV6, EndpointV4, EndpointV6 and EndpointEdgeAPIUrl were replaced by Supernodes in v0.4.0")
+	}
+	if len(s.Supernodes) == 0 {
+		return errors.New("Supernodes is empty")
+	}
+	return nil
 }
 
 const (
@@ -203,73 +237,25 @@ type GraphRecalculateSetting struct {
 	ManualLatency             DistTable `yaml:"ManualLatency"`
 	JitterTolerance           float64   `yaml:"JitterTolerance"`
 	JitterToleranceMultiplier float64   `yaml:"JitterToleranceMultiplier"`
-	TimeoutCheckInterval      float64   `yaml:"TimeoutCheckInterval"`
 	RecalculateCoolDown       float64   `yaml:"RecalculateCoolDown"`
 }
 
 type DistTable map[Vertex]map[Vertex]float64
 type NextHopTable map[Vertex]map[Vertex]Vertex
 
-type API_connurl struct {
-	ExternalV4 map[string]float64
-	ExternalV6 map[string]float64
-	LocalV4    map[string]float64
-	LocalV6    map[string]float64
-}
-
-func (Connurl *API_connurl) IsEmpty() bool {
-	return len(Connurl.ExternalV4)+len(Connurl.ExternalV6)+len(Connurl.LocalV4)+len(Connurl.LocalV6) == 0
-}
-
-func (Connurl *API_connurl) GetList(UseLocal bool) (ret map[string]float64) {
-	ret = make(map[string]float64)
-	if UseLocal {
-		if Connurl.LocalV4 != nil {
-			for k, v := range Connurl.LocalV4 {
-				ret[k] = v
-			}
-		}
-		if Connurl.LocalV6 != nil {
-			for k, v := range Connurl.LocalV6 {
-				ret[k] = v
+// Lookup returns the value for these nodes. NodeID_Broadcast matches all nodes.
+func (t DistTable) Lookup(src, dst Vertex) (float64, bool) {
+	for _, s := range []Vertex{src, NodeID_Broadcast} {
+		for _, d := range []Vertex{dst, NodeID_Broadcast} {
+			if v, ok := t[s][d]; ok {
+				return v, true
 			}
 		}
 	}
-	if Connurl.ExternalV4 != nil {
-		for k, v := range Connurl.ExternalV4 {
-			ret[k] = v
-		}
-	}
-	if Connurl.ExternalV6 != nil {
-		for k, v := range Connurl.ExternalV6 {
-			ret[k] = v
-		}
-	}
-	return
+	return 0, false
 }
 
-type API_Peerinfo struct {
-	NodeID  Vertex
-	PSKey   string
-	Connurl *API_connurl
-}
-
-type API_SuperParams struct {
-	SendPingInterval    float64
-	HttpPostInterval    float64
-	PeerAliveTimeout    float64
-	DampingFilterRadius uint64
-	AdditionalCost      float64
-}
-
-type StateHash struct {
-	Peer       atomic.Value //[32]byte
-	SuperParam atomic.Value //[32]byte
-	NhTable    atomic.Value //[32]byte
-}
-
-type API_Peers map[string]API_Peerinfo // map[PubKey]API_Peerinfo
-
-type JWTSecret [32]byte
+// Infinity is the distance to an unreachable node.
+const Infinity = float64(99999)
 
 const chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
