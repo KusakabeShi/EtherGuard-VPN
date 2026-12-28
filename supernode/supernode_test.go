@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
@@ -17,7 +18,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -110,14 +110,19 @@ func (e *testEdge) start(t *testing.T, version string, supers ...*Server) {
 	e.Start()
 }
 
-var lastPort atomic.Int32
-
-func init() { lastPort.Store(20000 + int32(os.Getpid()%20000)) }
+func freePort(t *testing.T) int {
+	c, err := net.ListenPacket("udp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).Port
+}
 
 func newTestServer(t *testing.T, change func(*mtypes.SuperConfig), edges ...*testEdge) *Server {
 	t.Helper()
 	key, _ := device.RandomKeyPair()
-	config := &mtypes.SuperConfig{PrivKey: key.ToString(), ListenPort: int(lastPort.Add(1)), PeerAliveTimeout: 3, SendPingInterval: 1, API_Prefix: "api"}
+	config := &mtypes.SuperConfig{PrivKey: key.ToString(), ListenPort: freePort(t), PeerAliveTimeout: 3, SendPingInterval: 1, API_Prefix: "api"}
 	config.DisableAf.IPv6 = true
 	config.Passwords = mtypes.Passwords{ShowState: "a", AddPeer: "b", DelPeer: "c", UpdatePeer: "d", UpdateSuper: "e"}
 	for _, e := range edges {
@@ -372,6 +377,40 @@ func TestSeveralSupernodes(t *testing.T) {
 	time.Sleep(4 * time.Second) // more than SuperNodeInfoTimeout
 	broadcast(t, e1, e2, e3, e4)
 	broadcast(t, e3, e1, e2, e4) // it has no supernode any more
+}
+
+// A node may be in the list of a single supernode. It has to come back together with this supernode.
+func TestDifferentLists(t *testing.T) {
+	t.Parallel()
+	e1, e2, e3, e4 := newTestEdge(1, 1), newTestEdge(2, 1), newTestEdge(3, 1), newTestEdge(4, 1)
+	a := newTestServer(t, nil, e1, e2, e4)                                                     // always used, because it has the most edges
+	b := newTestServer(t, func(c *mtypes.SuperConfig) { c.PeerAliveTimeout = 60 }, e1, e2, e3) // doesn't notice the interruption
+	e1.start(t, "v0.4.0", a, b)
+	e2.start(t, "v0.4.0", a, b)
+	pk, _ := device.Str2PubKey(e3.pub)
+	e4.start(t, "v0.4.0", a)
+	known := func() bool { return e1.LookupPeer(pk) != nil && e2.LookupPeer(pk) != nil }
+	waitFor(t, "node 3 from b", known)
+	waitFor(t, "routes of b", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.result.table[1][2] == 2 && b.result.table[2][1] == 1
+	})
+	time.Sleep(500 * time.Millisecond) // until the edges have them, so that b has nothing new later
+
+	// b is silent for a while
+	b.mu.Lock()
+	for _, e := range b.edges {
+		b.byPeer.Delete(e.peer)
+	}
+	time.Sleep(4 * time.Second) // more than SuperNodeInfoTimeout
+	request(t, a, "POST", "super/update?Password=e", url.Values{"SendPingInterval": {"0.9"}}, 200)
+	waitFor(t, "a decides alone", func() bool { return e1.LookupPeer(pk) == nil && e2.LookupPeer(pk) == nil })
+	for _, e := range b.edges {
+		b.byPeer.Store(e.peer, e)
+	}
+	b.mu.Unlock()
+	waitFor(t, "node 3 from b again", known)
 }
 
 func TestRejectedEdges(t *testing.T) {

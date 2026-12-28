@@ -46,6 +46,7 @@ type superClient struct {
 	// The rest is only used by run.
 	all     []*supernode
 	members map[NoisePublicKey]*member // nodes that all supernodes know together
+	usable  []*supernode               // the available ones, best first
 	inUse   *supernode                 // nil if none is available
 	params  *control.Params
 	report  linkstate.Report
@@ -356,6 +357,12 @@ func (c *superClient) choose(now time.Time, changed bool) bool {
 		}
 		return 1
 	})
+	for _, s := range list {
+		if !slices.Contains(c.usable, s) {
+			changed = true // it may know more nodes
+		}
+	}
+	c.usable = list
 	var best *supernode
 	if len(list) > 0 {
 		best = list[0]

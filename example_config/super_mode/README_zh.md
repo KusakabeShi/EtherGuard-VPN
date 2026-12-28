@@ -78,7 +78,7 @@ EdgeNode和SuperNode之間只有一條加密的連線，所有的資訊都從裡
 
 UDP是不可靠的，所以每份資訊都有版本(內容的雜湊值)。`Hello`會帶上雙方各自擁有的版本，發現不同就下載缺少的部分，直到完整收到為止。
 
-SuperNode離線時，EdgeNode之間的連線不受影響，繼續使用最後的轉發表。重新啟動SuperNode也不會中斷流量。
+SuperNode離線時，EdgeNode之間的連線不受影響，繼續使用最後的轉發表。重新啟動SuperNode也不會中斷流量。但是EdgeNode不會把這些資訊存檔，所以在SuperNode離線期間重新啟動的EdgeNode，要等SuperNode恢復才能連線。
 
 ### <a name="AdditionalCost"></a>AdditionalCost
 有了各個節點的延遲以後，還不會立刻計算`Floyd-Warshall`，而是要先加上`AdditionalCost`  

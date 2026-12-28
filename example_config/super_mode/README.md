@@ -73,7 +73,7 @@ One-way latency doesn't need accurate clocks, because constant offsets cancel ou
 
 UDP is unreliable, so all information has a version (hash of the content). A `Hello` contains the versions that both sides have. If they differ, the missing parts are downloaded until everything has arrived.
 
-While the SuperNode is offline, the connections between EdgeNodes continue with the last NextHopTable. A restart of the SuperNode doesn't interrupt the traffic.
+While the SuperNode is offline, the connections between EdgeNodes continue with the last NextHopTable. A restart of the SuperNode doesn't interrupt the traffic. But EdgeNodes don't save this information, so an EdgeNode that restarts while the SuperNode is offline has to wait for it.
 
 ### <a name="AdditionalCost"></a>AdditionalCost
 While we have all latency data of all nodes, `AdditionalCost` will be applied before `Floyd-Warshall` calculated.
