@@ -128,11 +128,11 @@ func TestRedundantLinks(t *testing.T) {
 	b := newTestNode(t, 2, loopbackUplinks(1, 5), nh)
 	b.know(t, a, NoisePresharedKey{}, false)
 	atA := a.know(t, b, NoisePresharedKey{}, true)
-	waitFor(t, "a second link", func() bool { return atA.second.Load() != nil })
-	first, second := atA.pickLink(), atA.second.Load()
-	if first.Local.ISP() == second.Local.ISP() || first.Remote.ISP() == second.Remote.ISP() {
-		t.Errorf("%v and %v share an ISP", first, second)
-	}
+	// Until all links are connected, the two may share an ISP.
+	waitFor(t, "a second link which shares no ISP with the first one", func() bool {
+		first, second := atA.pickLink(), atA.second.Load()
+		return first != nil && second != nil && first.Local.ISP() != second.Local.ISP() && first.Remote.ISP() != second.Remote.ISP()
+	})
 	exchange(t, "first frame", 0xff, a, b)
 	time.Sleep(50 * time.Millisecond)
 	for len(b.tap.out) > 0 {
