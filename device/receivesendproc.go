@@ -139,7 +139,7 @@ func (device *Device) TransitBoardcastPacket(src_nodeID mtypes.Vertex, in_id mty
 	device.peers.RLock()
 	for peer_id := range node_boardcast_list {
 		peer_out := device.peers.IDMap[peer_id]
-		if device.LogLevel.LogTransit {
+		if device.LogLevel.LogTransit && peer_out != nil {
 			fmt.Printf("Transit: Transfer From:%v Me:%v To:%v S:%v D:%v TTL:%v\n", in_id, device.ID, peer_out.ID, src_nodeID.ToString(), peer_out.ID.ToString(), ttl)
 		}
 		go device.SendPacket(peer_out, usage, ttl, packet, offset)
@@ -455,7 +455,8 @@ func (device *Device) process_UpdatePeerMsg(peer *Peer, State_hash string) error
 			return err
 		}
 
-		for nodeID, thepeer := range device.peers.IDMap {
+		for _, thepeer := range device.edgePeers() {
+			nodeID := thepeer.ID
 			pk := thepeer.handshake.remoteStatic
 			psk := thepeer.handshake.presharedKey
 			if val, ok := peer_infos[pk.ToString()]; ok {
@@ -772,7 +773,7 @@ func (device *Device) RoutineTryReceivedEndpoint() {
 	for {
 		NextRun := false
 		<-device.event_tryendpoint
-		for _, thepeer := range device.peers.IDMap {
+		for _, thepeer := range device.edgePeers() {
 			if thepeer.LastPacketReceivedAdd1Sec.Load().(*time.Time).Add(mtypes.S2TD(device.EdgeConfig.DynamicRoute.PeerAliveTimeout)).After(time.Now()) {
 				//Peer alives
 				continue
@@ -935,6 +936,8 @@ func (device *Device) RoutinePostPeerInfo(startchan <-chan struct{}) {
 					Dst_nodeID:  device.ID,
 					Timediff:    peer.SingleWayLatency.GetVal(),
 					TimeToAlive: -time.Since(*peer.LastPacketReceivedAdd1Sec.Load().(*time.Time)).Seconds() + device.EdgeConfig.DynamicRoute.PeerAliveTimeout,
+					// Used by the supernode when it has AdditionalCost: -1 for this node
+					AdditionalCost: device.EdgeConfig.DynamicRoute.AdditionalCost,
 				}
 				pongs = append(pongs, pong)
 				if device.LogLevel.LogControl {
@@ -1073,7 +1076,7 @@ func (device *Device) RoutineResetEndpoint() {
 	}
 	timeout := mtypes.S2TD(ResetEndPointInterval)
 	for {
-		for _, peer := range device.peers.keyMap {
+		for _, peer := range device.allPeers() {
 			if !peer.StaticConn { //Do not reset connecton for dynamic peer
 				continue
 			}

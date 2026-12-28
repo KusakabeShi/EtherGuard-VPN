@@ -29,11 +29,8 @@ jobs:
           go build -o /tmp/etherguard-go-windows-amd64.exe .
       - name: Install requirements
         run: |
-          echo "deb [trusted=yes] https://packagecloud.io/fdio/release/ubuntu focal main" | sudo tee -a /etc/apt/sources.list.d/99fd.io.list > /dev/null
-          curl -L https://packagecloud.io/fdio/release/gpgkey | sudo apt-key add -
           sudo apt-get -y update
-          sudo apt-get install -y libmemif libmemif-dev
-          sudo apt-get install -y wireguard-tools upx-ucl
+          sudo apt-get install -y upx-ucl
 
       - name: Build x86_64
         run: |
@@ -78,73 +75,31 @@ jobs:
 
   multi-arch:
     runs-on: ubuntu-22.04
-    name: Build on Ubuntu 20.04 ${{ matrix.arch }}
+    name: Build ${{ matrix.arch }}
     strategy:
       matrix:
         include:
           - arch: aarch64
+            goarch: arm64
+            artifact: etherguard-arm64
           - arch: armv7
+            goarch: arm
+            artifact: etherguard-arm32
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: uraimo/run-on-arch-action@cd5f294c3b7be88bc5b708fe25e1af36818f9ead # v2.0.5
-        name: Build artifact
-        id: build
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          arch: ${{ matrix.arch }}
-          distro: ubuntu20.04
-          setup: |
-            mkdir -p "${PWD}/artifacts"
-          dockerRunArgs: |
-            --volume "${PWD}/artifacts:/artifacts"
-          env: |
-            artifact_dir: ${{ matrix.arch }}
-          shell: /bin/sh
-          install: |
-            apt-get -y update
-
-            apt-get install -y ca-certificates curl software-properties-common
-
-            echo "deb [trusted=yes] https://packagecloud.io/fdio/release/ubuntu focal main" > /etc/apt/sources.list.d/99fd.io.list
-            curl -L https://packagecloud.io/fdio/release/gpgkey | apt-key add -
-            apt-get -y update
-            apt-get install -y libmemif libmemif-dev || true
-            apt-get install -y wireguard-tools build-essential git
-
-            case "$(uname -m)" in
-              aarch64)
-                go_archive=go1.26.5.linux-arm64.tar.gz
-                go_sha256=fe4789e92b1f33358680864bbe8704289e7bb5fc207d80623c308935bd696d49
-                ;;
-              armv7l|armv6l)
-                go_archive=go1.26.5.linux-armv6l.tar.gz
-                go_sha256=6dae9edab81c13bccf962dec15f1fd2ec26c14a6821b4d2c92dab4130c289d7a
-                ;;
-              *)
-                echo "unsupported build architecture: $(uname -m)" >&2
-                exit 1
-                ;;
-            esac
-            curl -fsSL "https://go.dev/dl/${go_archive}" -o "/tmp/${go_archive}"
-            echo "${go_sha256}  /tmp/${go_archive}" | sha256sum -c -
-            rm -rf /usr/local/go
-            tar -C /usr/local -xzf "/tmp/${go_archive}"
-            ln -sf /usr/local/go/bin/go /usr/local/bin/go
-            go version
-          run: |
-            make all static
-            mkdir /artifacts/${artifact_dir}
-            cp etherguard-go* /artifacts/${artifact_dir}
-
+          go-version: 1.26.5
+      - name: Cross-compile
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: 7
+        run: make all static
       - uses: actions/upload-artifact@v4
-        if: ${{ matrix.arch == 'armv7' }}
         with:
-          name: etherguard-arm32
-          path: artifacts/armv7
-          
-      - uses: actions/upload-artifact@v4
-        if: ${{ matrix.arch == 'aarch64' }}
-        with:
-          name: etherguard-arm64
-          path: artifacts/aarch64
+          name: ${{ matrix.artifact }}
+          path: etherguard-go*

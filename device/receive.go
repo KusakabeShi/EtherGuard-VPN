@@ -563,23 +563,27 @@ func (peer *Peer) RoutineSequentialReceiver() {
 			} else {
 				l2ttl = l2ttl - 1
 				if dst_nodeID == mtypes.NodeID_Broadcast { //Regular transfer algorithm
-					go device.TransitBoardcastPacket(src_nodeID, peer.ID, elem.Type, l2ttl, elem.packet, MessageTransportOffsetContent)
+					// elem.buffer goes back to the pool at the end of this iteration, so the goroutine needs its own copy.
+					packet := append([]byte(nil), elem.packet...)
+					go device.TransitBoardcastPacket(src_nodeID, peer.ID, elem.Type, l2ttl, packet, MessageTransportOffsetContent)
 				} else if dst_nodeID == mtypes.NodeID_Spread { // Control Message will try send to every know node regardless the connectivity
 					skip_list := make(map[mtypes.Vertex]bool)
 					skip_list[src_nodeID] = true //Don't send to conimg peer and source peer
 					skip_list[peer.ID] = true
-					go device.SpreadPacket(skip_list, elem.Type, l2ttl, elem.packet, MessageTransportOffsetContent)
-
+					packet := append([]byte(nil), elem.packet...)
+					go device.SpreadPacket(skip_list, elem.Type, l2ttl, packet, MessageTransportOffsetContent)
 				} else {
 					next_id := device.graph.Next(device.ID, dst_nodeID)
 					if next_id != mtypes.NodeID_Invalid {
 						device.peers.RLock()
 						peer_out = device.peers.IDMap[next_id]
 						device.peers.RUnlock()
-						if device.LogLevel.LogTransit {
+						if device.LogLevel.LogTransit && peer_out != nil {
 							fmt.Printf("Transit: Transfer From:%v Me:%v To:%v S:%v D:%v TTL:%v\n", peer.ID, device.ID, peer_out.ID, src_nodeID.ToString(), dst_nodeID.ToString(), l2ttl)
 						}
-						go device.SendPacket(peer_out, elem.Type, l2ttl, elem.packet, MessageTransportOffsetContent)
+						// SendPacket copies the packet before returning. Don't run it in a goroutine:
+						// elem.buffer is reused after this iteration, and relayed packets would be reordered.
+						device.SendPacket(peer_out, elem.Type, l2ttl, elem.packet, MessageTransportOffsetContent)
 					} else {
 						if device.LogLevel.LogTransit {
 							fmt.Printf("Transit: No route to %v,usage:%v ttl:%v, content %v PL:%v S:%v D:%v From:%v IP:%v\n", dst_nodeID.ToString(), elem.Type.ToString(), elem.TTL, base64.StdEncoding.EncodeToString([]byte(elem.packet)), len(elem.packet), src_nodeID.ToString(), dst_nodeID.ToString(), peer.ID.ToString(), peer.endpoint.DstToString())
