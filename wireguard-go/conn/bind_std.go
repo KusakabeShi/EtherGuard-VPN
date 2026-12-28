@@ -46,6 +46,8 @@ type StdNetBind struct {
 
 	blackhole4 bool
 	blackhole6 bool
+
+	uplink *UplinkOptions // nil: both address families, all addresses
 }
 
 func NewStdNetBind() Bind {
@@ -80,6 +82,8 @@ type StdNetEndpoint struct {
 	// supported. Typically this is a PKTINFO structure from/for control
 	// messages, see unix.PKTINFO for an example.
 	src []byte
+	// uplink is the ID of the local uplink, see uplink.go.
+	uplink uint8
 }
 
 var (
@@ -87,13 +91,14 @@ var (
 	_ Endpoint = &StdNetEndpoint{}
 )
 
-func (*StdNetBind) ParseEndpoint(s string) (Endpoint, error) {
+func (bind *StdNetBind) ParseEndpoint(s string) (Endpoint, error) {
 	e, err := netip.ParseAddrPort(s)
 	if err != nil {
 		return nil, err
 	}
 	return &StdNetEndpoint{
 		AddrPort: e,
+		uplink:   bind.uplinkID(),
 	}, nil
 }
 
@@ -156,13 +161,13 @@ again:
 	var v4pc *ipv4.PacketConn
 	var v6pc *ipv6.PacketConn
 
-	v4conn, port, err = listenNet("udp4", port)
+	v4conn, port, err = s.listen("udp4", port)
 	if err != nil && !errors.Is(err, syscall.EAFNOSUPPORT) {
 		return nil, 0, err
 	}
 
 	// Listen on the same port as we're using for ipv4.
-	v6conn, port, err = listenNet("udp6", port)
+	v6conn, port, err = s.listen("udp6", port)
 	if uport == 0 && errors.Is(err, syscall.EADDRINUSE) && tries < 100 {
 		v4conn.Close()
 		tries++
@@ -270,7 +275,7 @@ func (s *StdNetBind) receiveIP(
 			continue
 		}
 		addrPort := msg.Addr.(*net.UDPAddr).AddrPort()
-		ep := &StdNetEndpoint{AddrPort: addrPort} // TODO: remove allocation
+		ep := &StdNetEndpoint{AddrPort: addrPort, uplink: s.uplinkID()} // TODO: remove allocation
 		getSrcFromControl(msg.OOB[:msg.NN], ep)
 		eps[i] = ep
 	}

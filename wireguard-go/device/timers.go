@@ -161,6 +161,7 @@ func (peer *Peer) timersAnyAuthenticatedPacketSent() {
 
 /* Should be called after any type of authenticated packet is received -- keepalive, data, or handshake. */
 func (peer *Peer) timersAnyAuthenticatedPacketReceived() {
+	peer.lastReceivedNano.Store(time.Now().UnixNano())
 	if peer.timersActive() {
 		peer.timers.newHandshake.Del()
 	}

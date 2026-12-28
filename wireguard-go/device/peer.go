@@ -24,6 +24,10 @@ type Peer struct {
 	txBytes           atomic.Uint64  // bytes send to peer (endpoint)
 	rxBytes           atomic.Uint64  // bytes received from peer
 	lastHandshakeNano atomic.Int64   // nano seconds since epoch
+	lastReceivedNano  atomic.Int64   // nano seconds since epoch
+
+	link  LinkKey // key of Device.peers.keyMap
+	owner any
 
 	endpoint struct {
 		sync.Mutex
@@ -59,6 +63,11 @@ type Peer struct {
 }
 
 func (device *Device) NewPeer(pk NoisePublicKey) (*Peer, error) {
+	return device.newPeer(LinkKey{PublicKey: pk}, nil)
+}
+
+func (device *Device) newPeer(link LinkKey, owner any) (*Peer, error) {
+	pk := link.PublicKey
 	if device.isClosed() {
 		return nil, errors.New("device closed")
 	}
@@ -77,6 +86,8 @@ func (device *Device) NewPeer(pk NoisePublicKey) (*Peer, error) {
 
 	// create peer
 	peer := new(Peer)
+	peer.link = link
+	peer.owner = owner
 
 	peer.cookieGenerator.Init(pk)
 	peer.device = device
@@ -85,7 +96,7 @@ func (device *Device) NewPeer(pk NoisePublicKey) (*Peer, error) {
 	peer.queue.staged = make(chan *QueueOutboundElementsContainer, QueueStagedSize)
 
 	// map public key
-	_, ok := device.peers.keyMap[pk]
+	_, ok := device.peers.keyMap[link]
 	if ok {
 		return nil, errors.New("adding existing peer")
 	}
@@ -108,7 +119,7 @@ func (device *Device) NewPeer(pk NoisePublicKey) (*Peer, error) {
 	peer.timersInit()
 
 	// add
-	device.peers.keyMap[pk] = peer
+	device.peers.keyMap[link] = peer
 
 	return peer, nil
 }
@@ -279,7 +290,7 @@ func (peer *Peer) Stop() {
 func (peer *Peer) SetEndpointFromPacket(endpoint conn.Endpoint) {
 	peer.endpoint.Lock()
 	defer peer.endpoint.Unlock()
-	if peer.endpoint.disableRoaming {
+	if peer.endpoint.disableRoaming || uplinkMismatch(endpoint, peer.link.Local) {
 		return
 	}
 	peer.endpoint.clearSrcOnTx = false

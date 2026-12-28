@@ -277,7 +277,7 @@ func (device *Device) CreateMessageInitiation(peer *Peer) (*MessageInitiation, e
 
 	// create ephemeral key
 	var err error
-	handshake.hash = InitialHash
+	handshake.hash = initialHash(peer.link.Local, peer.link.Remote)
 	handshake.chainKey = InitialChainKey
 	handshake.localEphemeral, err = newPrivateKey()
 	if err != nil {
@@ -287,7 +287,7 @@ func (device *Device) CreateMessageInitiation(peer *Peer) (*MessageInitiation, e
 	handshake.mixHash(handshake.remoteStatic[:])
 
 	msg := MessageInitiation{
-		Type:      MessageInitiationType,
+		Type:      initiationType(peer.link),
 		Ephemeral: handshake.localEphemeral.publicKey(),
 	}
 
@@ -343,14 +343,16 @@ func (device *Device) ConsumeMessageInitiation(msg *MessageInitiation) *Peer {
 		chainKey [blake2s.Size]byte
 	)
 
-	if msg.Type != MessageInitiationType {
+	if uint8(msg.Type) != MessageInitiationType {
 		return nil
 	}
 
 	device.staticIdentity.RLock()
 	defer device.staticIdentity.RUnlock()
 
-	mixHash(&hash, &InitialHash, device.staticIdentity.publicKey[:])
+	sender, receiver := msg.tags()
+	hash = initialHash(sender, receiver)
+	mixHash(&hash, &hash, device.staticIdentity.publicKey[:])
 	mixHash(&hash, &hash, msg.Ephemeral[:])
 	mixKey(&chainKey, &InitialChainKey, msg.Ephemeral[:])
 
@@ -371,7 +373,7 @@ func (device *Device) ConsumeMessageInitiation(msg *MessageInitiation) *Peer {
 
 	// lookup peer
 
-	peer := device.LookupPeer(peerPK)
+	peer := device.lookupLink(LinkKey{PublicKey: peerPK, Local: receiver, Remote: sender})
 	if peer == nil || !peer.isRunning.Load() {
 		return nil
 	}

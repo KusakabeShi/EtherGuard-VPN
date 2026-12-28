@@ -55,7 +55,7 @@ type Device struct {
 
 	peers struct {
 		sync.RWMutex // protects keyMap
-		keyMap       map[NoisePublicKey]*Peer
+		keyMap       map[LinkKey]*Peer
 	}
 
 	rate struct {
@@ -64,6 +64,7 @@ type Device struct {
 	}
 
 	allowedips    AllowedIPs
+	links         LinkHandler // replaces tun and allowedips if set
 	indexTable    IndexTable
 	cookieChecker CookieChecker
 
@@ -126,7 +127,7 @@ func (device *Device) isUp() bool {
 }
 
 // Must hold device.peers.Lock()
-func removePeerLocked(device *Device, peer *Peer, key NoisePublicKey) {
+func removePeerLocked(device *Device, peer *Peer, key LinkKey) {
 	// stop routing and processing of packets
 	device.allowedips.RemoveByPeer(peer)
 	peer.Stop()
@@ -294,7 +295,7 @@ func NewDevice(tunDevice tun.Device, bind conn.Bind, logger *Logger) *Device {
 		mtu = DefaultMTU
 	}
 	device.tun.mtu.Store(int32(mtu))
-	device.peers.keyMap = make(map[NoisePublicKey]*Peer)
+	device.peers.keyMap = make(map[LinkKey]*Peer)
 	device.rate.limiter.Init()
 	device.indexTable.Init()
 
@@ -342,7 +343,7 @@ func (device *Device) LookupPeer(pk NoisePublicKey) *Peer {
 	device.peers.RLock()
 	defer device.peers.RUnlock()
 
-	return device.peers.keyMap[pk]
+	return device.peers.keyMap[LinkKey{PublicKey: pk}]
 }
 
 func (device *Device) RemovePeer(key NoisePublicKey) {
@@ -350,9 +351,10 @@ func (device *Device) RemovePeer(key NoisePublicKey) {
 	defer device.peers.Unlock()
 	// stop peer and remove from routing
 
-	peer, ok := device.peers.keyMap[key]
+	link := LinkKey{PublicKey: key}
+	peer, ok := device.peers.keyMap[link]
 	if ok {
-		removePeerLocked(device, peer, key)
+		removePeerLocked(device, peer, link)
 	}
 }
 
@@ -364,7 +366,7 @@ func (device *Device) RemoveAllPeers() {
 		removePeerLocked(device, peer, key)
 	}
 
-	device.peers.keyMap = make(map[NoisePublicKey]*Peer)
+	device.peers.keyMap = make(map[LinkKey]*Peer)
 }
 
 func (device *Device) Close() {

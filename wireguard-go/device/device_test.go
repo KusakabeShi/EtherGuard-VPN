@@ -212,7 +212,7 @@ func TestUpDown(t *testing.T) {
 		pair := genTestPair(t, false)
 		for i := range pair {
 			for k := range pair[i].dev.peers.keyMap {
-				pair[i].dev.IpcSet(fmt.Sprintf("public_key=%s\npersistent_keepalive_interval=1\n", hex.EncodeToString(k[:])))
+				pair[i].dev.IpcSet(fmt.Sprintf("public_key=%s\npersistent_keepalive_interval=1\n", hex.EncodeToString(k.PublicKey[:])))
 			}
 		}
 		var wg sync.WaitGroup
@@ -280,7 +280,7 @@ func TestConcurrencySafety(t *testing.T) {
 	t.Run("persistentKeepaliveInterval", func(t *testing.T) {
 		var pub NoisePublicKey
 		for key := range pair[0].dev.peers.keyMap {
-			pub = key
+			pub = key.PublicKey
 			break
 		}
 		cfg := uapiCfg(

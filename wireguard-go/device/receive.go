@@ -134,7 +134,7 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
 			// check size of packet
 
 			packet := bufsArrs[i][:size]
-			msgType := binary.LittleEndian.Uint32(packet[:4])
+			msgType := uint32(packet[0]) // the reserved bytes hold the uplinks of an initiation
 
 			switch msgType {
 
@@ -357,9 +357,17 @@ func (device *Device) RoutineHandshake(id int) {
 				goto skip
 			}
 
+			if _, receiver := msg.tags(); uplinkMismatch(elem.endpoint, receiver) {
+				device.log.Verbosef("Received initiation for another uplink from %s", elem.endpoint.DstToString())
+				goto skip
+			}
+
 			// consume initiation
 
 			peer := device.ConsumeMessageInitiation(&msg)
+			if peer == nil && device.acceptLink(&msg) {
+				peer = device.ConsumeMessageInitiation(&msg)
+			}
 			if peer == nil {
 				device.log.Verbosef("Received invalid initiation message from %s", elem.endpoint.DstToString())
 				goto skip
@@ -468,6 +476,11 @@ func (peer *Peer) RoutineSequentialReceiver(maxBatchSize int) {
 			}
 			dataPacketReceived = true
 
+			if device.links != nil {
+				bufs = append(bufs, elem.buffer[:MessageTransportOffsetContent+len(elem.packet)])
+				continue
+			}
+
 			switch elem.packet[0] >> 4 {
 			case 4:
 				if len(elem.packet) < ipv4.HeaderLen {
@@ -520,7 +533,9 @@ func (peer *Peer) RoutineSequentialReceiver(maxBatchSize int) {
 		if dataPacketReceived {
 			peer.timersDataReceived()
 		}
-		if len(bufs) > 0 {
+		if len(bufs) > 0 && device.links != nil {
+			device.links.Receive(peer, bufs, MessageTransportOffsetContent)
+		} else if len(bufs) > 0 {
 			_, err := device.tun.device.Write(bufs, MessageTransportOffsetContent)
 			if err != nil && !device.isClosed() {
 				device.log.Errorf("Failed to write packets to TUN device: %v", err)
