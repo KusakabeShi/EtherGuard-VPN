@@ -107,12 +107,11 @@ func (peer *Peer) LastReceived() time.Time {
 	return time.Time{}
 }
 
-// Established reports whether packets sent now are encrypted with a valid session, and the other
-// side doesn't leave repeated handshake attempts unanswered.
+// Established reports whether there is a session to encrypt packets with.
 func (peer *Peer) Established() bool {
 	keypair := peer.keypairs.Current()
 	return keypair != nil && keypair.sendNonce.Load() < RejectAfterMessages &&
-		time.Since(keypair.created) < RejectAfterTime && peer.timers.handshakeAttempts.Load() < 2
+		time.Since(keypair.created) < RejectAfterTime
 }
 
 // Buffer returns the whole buffer. A packet to send starts at MessageTransportOffsetContent and
