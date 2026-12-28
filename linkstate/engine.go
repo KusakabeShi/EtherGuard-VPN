@@ -410,7 +410,8 @@ func (e *Engine) measured(n *neighbor, clockID uint32, s sample, now time.Time) 
 		e.Logf("Connected with node %v", n.ID.ToString())
 		n.up = true
 		e.startPull(n, now)
-		// This hello may have waited for the handshake, so its time is useless.
+		// This hello and others may have waited for the handshake, so their time is useless.
+		clear(n.hellos)
 		e.hello(n, now)
 		return
 	}
