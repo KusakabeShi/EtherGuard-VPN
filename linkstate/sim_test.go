@@ -26,6 +26,7 @@ type network struct {
 	delay  map[[2]mtypes.Vertex]time.Duration // one way
 	jitter time.Duration
 	loss   float64
+	ready  time.Time // messages sent before wait until then, like those that wait for a handshake
 	bytes  int
 	config func(*Config)
 }
@@ -123,7 +124,7 @@ func (w *network) add(id mtypes.Vertex, offset time.Duration, ppm float64) *simN
 				if w.jitter > 0 {
 					delay += time.Duration(w.rnd.ExpFloat64() * float64(w.jitter))
 				}
-				w.after(delay, func() {
+				w.after(max(w.ready.Sub(w.now), 0)+delay, func() {
 					if w.nodes[d.id] == d {
 						if err := d.Receive(n.Public, msg, w.now); err != nil {
 							w.t.Errorf("%v from %v: %v", d.id, id, err)

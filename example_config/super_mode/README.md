@@ -130,6 +130,7 @@ Please note:
 * Each SuperNode has its own `PrivKey`, but the NodeIDs and PubKeys in `Peers` have to be the same. If you add or delete a node with the ManageAPI, do it on every SuperNode.
 * With `UsePSKForInterEdge`, all SuperNodes need the same `PSKSecret`. Otherwise EdgeNodes can't connect, because their pre-shared keys are different.
 * EdgeNodes connect with every node that is in the `Peers` of any SuperNode.
+* Every EdgeNode has to reach every SuperNode. If one can't reach the SuperNode that the others use, its NextHopTable may be different, and its broadcasts (like ARP) may get lost or arrive twice.
 
 ## Several ISPs
 

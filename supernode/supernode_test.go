@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http/httptest"
 	"net/netip"
@@ -18,6 +19,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -108,15 +110,64 @@ func (e *testEdge) start(t *testing.T, version string, supers ...*Server) {
 		}
 	}
 	e.Start()
+	n := networkOf(t)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.edges = append(n.edges, e)
 }
 
+var lastPort atomic.Int32
+
+func init() { lastPort.Store(10000 + rand.Int32N(20000)) }
+
+// freePort returns a port below those that the system gives to other sockets, so nobody takes it meanwhile.
 func freePort(t *testing.T) int {
-	c, err := net.ListenPacket("udp4", "0.0.0.0:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		port := int(lastPort.Add(1))
+		if c, err := net.ListenPacket("udp4", fmt.Sprintf("0.0.0.0:%d", port)); err == nil {
+			c.Close()
+			return port
+		}
 	}
-	defer c.Close()
-	return c.LocalAddr().(*net.UDPAddr).Port
+	t.Fatal("no free port")
+	return 0
+}
+
+// network has the nodes of a test, to show their state if it fails.
+type network struct {
+	mu      sync.Mutex
+	edges   []*testEdge
+	servers []*Server
+}
+
+var networks sync.Map // name of the test -> *network
+
+func networkOf(t *testing.T) *network {
+	n, _ := networks.LoadOrStore(t.Name(), new(network))
+	return n.(*network)
+}
+
+func (n *network) log(t *testing.T) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, s := range n.servers {
+		s.mu.Lock()
+		res, alive := s.result, s.alive
+		s.mu.Unlock()
+		var st State
+		res.fill(&st)
+		t.Logf("supernode on port %d: %d edges, latency %v, routes %v", s.config.ListenPort, alive, st.Edges, st.NhTable)
+	}
+	for _, e := range n.edges {
+		links := make(map[mtypes.Vertex]map[conn.UplinkID][]netip.AddrPort)
+		for _, other := range n.edges {
+			pk, _ := device.Str2PubKey(other.pub)
+			if peer := e.LookupPeer(pk); peer != nil {
+				links[other.id] = peer.LiveEndpoints()
+			}
+		}
+		t.Logf("edge %v: links %v, routes %v", e.id, links, e.graph.GetNHTable())
+	}
 }
 
 func newTestServer(t *testing.T, change func(*mtypes.SuperConfig), edges ...*testEdge) *Server {
@@ -142,17 +193,23 @@ func startServer(t *testing.T, config *mtypes.SuperConfig) *Server {
 	}
 	t.Cleanup(s.Close)
 	s.Start()
+	n := networkOf(t)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.servers = append(n.servers, s)
 	return s
 }
 
+// info has a high cost, so that direct routes are the best ones even if a slow computer causes jitter.
 func (e *testEdge) info() mtypes.SuperPeerInfo {
-	return mtypes.SuperPeerInfo{NodeID: e.id, Name: fmt.Sprintf("Node%d", e.id), PubKey: e.pub, AdditionalCost: 10}
+	return mtypes.SuperPeerInfo{NodeID: e.id, Name: fmt.Sprintf("Node%d", e.id), PubKey: e.pub, AdditionalCost: 1000}
 }
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(15 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
+			networkOf(t).log(t)
 			t.Fatalf("timeout: %v", what)
 		}
 	}
@@ -186,8 +243,20 @@ func linked(edges ...*testEdge) bool {
 // broadcast sends a frame, which each of the others has to receive once.
 func broadcast(t *testing.T, from *testEdge, to ...*testEdge) {
 	t.Helper()
+	sendFrame(t, from, []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, to...)
+}
+
+// unicast sends a frame to a node which has sent one before.
+func unicast(t *testing.T, from, to *testEdge) {
+	t.Helper()
+	sendFrame(t, from, []byte{2, 0, 0, 0, 0, byte(to.id)}, to)
+}
+
+func sendFrame(t *testing.T, from *testEdge, mac []byte, to ...*testEdge) {
+	t.Helper()
 	f := make([]byte, 60)
-	copy(f, []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0, 0, byte(from.id), 0x88, 0xb5})
+	copy(f, mac)
+	copy(f[6:], []byte{2, 0, 0, 0, 0, byte(from.id), 0x88, 0xb5})
 	binary.BigEndian.PutUint64(f[14:], uint64(time.Now().UnixNano()))
 	from.tap.in <- f
 	for _, e := range to {
@@ -247,7 +316,7 @@ func TestSuperMode(t *testing.T) {
 	pk, _ := device.Str2PubKey(e2.pub)
 	waitFor(t, "links to all uplinks", func() bool { return len(e1.LookupPeer(pk).LiveEndpoints()) == 2 })
 
-	form := url.Values{"NodeID": {"300"}, "Name": {"Node300"}, "PubKey": {e3.pub}, "AdditionalCost": {"10"}, "SkipLocalIP": {"false"}}
+	form := url.Values{"NodeID": {"300"}, "Name": {"Node300"}, "PubKey": {e3.pub}, "AdditionalCost": {"1000"}, "SkipLocalIP": {"false"}}
 	request(t, s, "POST", "peer/add?Password=wrong", form, 401)
 	var template mtypes.EdgeConfig
 	if err := yaml.Unmarshal([]byte(request(t, s, "POST", "peer/add?Password=b", form, 200)), &template); err != nil || template.NodeID != 300 || template.DynamicRoute.SuperNode.Supernodes[0].PubKey != s.publicKey.ToString() {
@@ -263,20 +332,20 @@ func TestSuperMode(t *testing.T) {
 	if err := json.Unmarshal([]byte(request(t, s, "GET", "super/state?Password=a", nil, 200)), &st); err != nil {
 		t.Fatal(err)
 	}
-	if len(st.PeerInfo) != 3 || st.NhTable[1][300] != 300 || st.Edges_Nh[1][2]-st.Edges[1][2] < 0.00999 || st.Dist[2][300] != st.Edges_Nh[2][300] || st.Dist[2][2] != 0 {
+	if len(st.PeerInfo) != 3 || st.NhTable[1][300] != 300 || st.Edges_Nh[1][2]-st.Edges[1][2] < 0.999 || st.Dist[2][300] != st.Edges_Nh[2][300] || st.Dist[2][2] != 0 {
 		t.Errorf("state: %+v", st)
 	}
 
-	request(t, s, "POST", "peer/update?Password=d&NodeID=2", url.Values{"AdditionalCost": {"50"}}, 200)
+	request(t, s, "POST", "peer/update?Password=d&NodeID=2", url.Values{"AdditionalCost": {"1500"}}, 200)
 	waitFor(t, "new cost", func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.result.reports[2].Cost == 50000
+		return s.result.reports[2].Cost == 1500000
 	})
 	request(t, s, "POST", "super/update?Password=e", url.Values{"SendPingInterval": {"5"}}, 400)
 	request(t, s, "POST", "super/update?Password=e", url.Values{"SendPingInterval": {"0.5"}}, 200)
 	var saved mtypes.SuperConfig
-	if err := mtypes.ReadYaml(s.configPath, &saved); err != nil || len(saved.Peers) != 3 || saved.SendPingInterval != 0.5 || saved.Peers[1].AdditionalCost != 50 {
+	if err := mtypes.ReadYaml(s.configPath, &saved); err != nil || len(saved.Peers) != 3 || saved.SendPingInterval != 0.5 || saved.Peers[1].AdditionalCost != 1500 {
 		t.Errorf("saved config: %v %+v", err, saved)
 	}
 
@@ -371,12 +440,23 @@ func TestSeveralSupernodes(t *testing.T) {
 	if e3.graph.Next(3, 4) == mtypes.NodeID_Invalid || e4.graph.Next(4, 3) == mtypes.NodeID_Invalid {
 		t.Error("no routes between 3 and 4")
 	}
-	broadcast(t, e3, e1, e2, e4)
-	broadcast(t, e4, e1, e2, e3)
+	// Broadcasts need the same routes on all nodes. That's not guaranteed for those from 3 and 4,
+	// because each of them reports to another supernode.
+	check := func() {
+		t.Helper()
+		broadcast(t, e1, e2, e3, e4)
+		broadcast(t, e2, e1, e3, e4)
+		for _, e := range []*testEdge{e1, e2} {
+			unicast(t, e3, e)
+			unicast(t, e4, e)
+			unicast(t, e, e3)
+			unicast(t, e, e4)
+		}
+	}
+	check()
 	a.Close()
 	time.Sleep(4 * time.Second) // more than SuperNodeInfoTimeout
-	broadcast(t, e1, e2, e3, e4)
-	broadcast(t, e3, e1, e2, e4) // it has no supernode any more
+	check()                     // 3 has no supernode any more
 }
 
 // A node may be in the list of a single supernode. It has to come back together with this supernode.

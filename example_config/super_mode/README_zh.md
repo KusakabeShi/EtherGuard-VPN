@@ -143,6 +143,7 @@ SuperNode之間不需要互相連線，各自獨立運作。EdgeNode同時連線
 * 每個SuperNode有自己的`PrivKey`，但是`Peers`裡面的NodeID和PubKey要一致。使用ManageAPI新增或刪除節點時，每個SuperNode都要操作一次
 * 如果啟用`UsePSKForInterEdge`，所有SuperNode的`PSKSecret`必須相同，否則EdgeNode之間會因為pre-shared key不同而無法連線
 * 只要有任何一個SuperNode的`Peers`列出某節點，其他EdgeNode就會和它連線
+* 每個EdgeNode都要能連到每個SuperNode。如果某個EdgeNode連不到其他節點正在使用的SuperNode，它的轉發表可能和別人不同，它發出的廣播(例如ARP)就可能遺失或重複
 
 ## 多個ISP
 

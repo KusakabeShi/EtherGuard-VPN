@@ -82,3 +82,30 @@ func TestMeasureOnly(t *testing.T) {
 	check("after a restart", table, 1, 4, 2)
 	check("after a restart", table, 4, 1, 3)
 }
+
+// Hellos may have to wait for a handshake. The time until then isn't latency.
+func TestSlowHandshake(t *testing.T) {
+	for _, measureOnly := range []bool{false, true} {
+		w := newNetwork(t, 1)
+		w.config = func(c *Config) { c.MeasureOnly = measureOnly }
+		a, b := w.add(1, 0, 0), w.add(2, 0, 0)
+		w.link(1, 2, time.Millisecond, time.Millisecond)
+		w.ready = w.now.Add(6500 * time.Millisecond)
+		a.SetNeighbors([]Peer{{ID: 2, Key: b.Public, Live: true}})
+		b.SetNeighbors([]Peer{{ID: 1, Key: a.Public, Live: true}})
+		w.run(6 * time.Second)
+		for range 100 { // also what is reported at first is important, because changes have to wait for CoolDown
+			w.run(100 * time.Millisecond)
+			for _, n := range []*simNode{a, b} {
+				for _, l := range n.Report().Links {
+					if l.Latency != 1000 {
+						t.Fatalf("measure only %v: node %v reports %d µs", measureOnly, n.id, l.Latency)
+					}
+				}
+			}
+		}
+		if len(a.Report().Links) != 1 || len(b.Report().Links) != 1 {
+			t.Errorf("measure only %v: not connected", measureOnly)
+		}
+	}
+}
