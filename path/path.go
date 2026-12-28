@@ -102,7 +102,7 @@ func (g *IG) ShouldUpdate(oldval float64, newval float64, withCooldown bool) boo
 			r := g.gsetting.JitterToleranceMultiplier
 			return diff > t+x*(r-1) // https://www.desmos.com/calculator/raoti16r5n
 		}
-		return oldval == newval
+		return oldval != newval
 	} else {
 		return g.GetWeightType(oldval) != g.GetWeightType(newval)
 	}
@@ -149,8 +149,10 @@ func (g *IG) RecalculateNhTable(checkchange bool) (changed bool) {
 			}
 		}
 	}
+	g.edgelock.Lock()
 	g.dlTable, g.dlTable_noAC, g.nhTable = dist, dist_noAC, next
 	g.recalculateTime = time.Now()
+	g.edgelock.Unlock()
 
 	return
 }
@@ -256,6 +258,8 @@ func (g *IG) Neighbors(v mtypes.Vertex) (vs []mtypes.Vertex) {
 }
 
 func (g *IG) Next(u, v mtypes.Vertex) mtypes.Vertex {
+	g.edgelock.RLock()
+	defer g.edgelock.RUnlock()
 	if _, ok := g.nhTable[u]; !ok {
 		return mtypes.NodeID_Invalid
 	}
@@ -490,6 +494,8 @@ func (g *IG) GetEdges(isOld bool, withAC bool) (edges map[mtypes.Vertex]map[mtyp
 
 func (g *IG) GetBoardcastList(id mtypes.Vertex) (tosend map[mtypes.Vertex]bool) {
 	tosend = make(map[mtypes.Vertex]bool)
+	g.edgelock.RLock()
+	defer g.edgelock.RUnlock()
 	for _, element := range g.nhTable[id] {
 		tosend[element] = true
 	}
