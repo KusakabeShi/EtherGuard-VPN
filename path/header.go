@@ -17,6 +17,10 @@ type EgHeader struct {
 
 type Usage uint8
 
+// SequenceFlag is set in the type of a packet which has a sequence number after the header, because it
+// was sent on several links.
+const SequenceFlag = 0x80
+
 const (
 	InvalidPacket Usage = iota
 
@@ -28,10 +32,11 @@ const (
 	PingPacket //Comes from other peer
 	PongPacket //Send to server
 	LinkState  //P2P mode, never forwarded
+	LinkProbe  //Quality of a link, never forwarded
 )
 
 func (v Usage) IsValid_EgType() bool {
-	if v >= NormalPacket && v <= LinkState {
+	if v >= NormalPacket && v <= LinkProbe {
 		return true
 	}
 	return false
@@ -51,6 +56,8 @@ func (v Usage) ToString() string {
 		return "PongPacket"
 	case LinkState:
 		return "LinkState"
+	case LinkProbe:
+		return "LinkProbe"
 	default:
 		return fmt.Sprintf("Unknown:%d", uint8(v))
 	}
@@ -70,7 +77,7 @@ func (v Usage) IsControl() bool {
 		return true
 	case PongPacket:
 		return true
-	case LinkState:
+	case LinkState, LinkProbe:
 		return true
 	default:
 		return false
@@ -101,7 +108,7 @@ func (v Usage) IsControl_Edge2Edge() bool {
 	switch v {
 	case PingPacket:
 		return true
-	case LinkState:
+	case LinkState, LinkProbe:
 		return true
 	default:
 		return false

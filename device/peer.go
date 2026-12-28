@@ -48,6 +48,13 @@ type Peer struct {
 
 	links  atomic.Pointer[[]*Link] // sorted by preference, replaced on change
 	active atomic.Pointer[Link]    // the link in use, may be nil
+	second atomic.Pointer[Link]    // for redundant packets, nil if there is none
+
+	settings   linkSettings
+	selection  selection
+	traffic    atomic.Bool // sent since the last probe
+	sequence   *sequence
+	duplicates duplicates
 
 	endpoint_trylist *endpoint_trylist
 	SingleWayLatency filterwindow
@@ -67,11 +74,13 @@ type Link struct {
 	wg   *wg.Peer
 	url  string // configured endpoint, protected by peer.mu
 
+	quality linkQuality
+
 	waitingSince atomic.Int64 // unix nano of the first packet sent after the last one received
 }
 
 func newPeer(device *Device, pk NoisePublicKey, id mtypes.Vertex, keepalive uint32) *Peer {
-	peer := &Peer{device: device, ID: id, PublicKey: pk, keepalive: keepalive}
+	peer := &Peer{device: device, ID: id, PublicKey: pk, keepalive: keepalive, settings: device.linkSettings, sequence: newSequence()}
 	peer.links.Store(new([]*Link))
 	peer.endpoint_trylist = NewEndpoint_trylist(peer, mtypes.S2TD(device.EdgeConfig.DynamicRoute.PeerAliveTimeout), device.enabledAf())
 	peer.SingleWayLatency.device = device
@@ -177,12 +186,18 @@ func (link *Link) dst() string {
 
 // usable reports whether packets sent through this link probably arrive.
 func (link *Link) usable() bool {
-	if !link.wg.Established() {
+	if !link.wg.Established() || link.quality.down.Load() {
 		return false
 	}
 	waiting := link.waitingSince.Load()
 	return waiting == 0 || time.Since(time.Unix(0, waiting)) < linkTimeout ||
 		link.wg.LastReceived().UnixNano() >= waiting
+}
+
+// SetLinkMode overrides the mode from LinkSelect. It has to be called before the peer has links.
+func (peer *Peer) SetLinkMode(mode string) (err error) {
+	peer.settings.redundant, err = isRedundant(mode, peer.settings.redundant)
+	return
 }
 
 // sharedISPs returns how many ISPs a link has in common with a failed one. They may have failed too.
@@ -199,23 +214,15 @@ func (link *Link) sharedISPs(failed *Link) (n int) {
 	return
 }
 
-// pickLink returns the link to send with. It stays with the same link as long as that is usable.
+// pickLink returns the link to send with. As long as that is usable, only selectLinks changes it.
 func (peer *Peer) pickLink() *Link {
 	active := peer.active.Load()
 	if active != nil && active.usable() {
 		return active
 	}
 	links := peer.getLinks()
-	var best *Link
-	for _, link := range links {
-		if link.usable() && (best == nil || link.sharedISPs(active) < best.sharedISPs(active)) {
-			best = link
-		}
-	}
-	if best != nil {
-		if peer.active.CompareAndSwap(active, best) && peer.device.LogLevel.LogInternal {
-			fmt.Printf("Internal: Peer %v : use link %v endpoint %v\n", peer.ID.ToString(), best, best.dst())
-		}
+	if best := peer.replacement(active); best != nil {
+		peer.setActive(active, best)
 		return best
 	}
 	// Nothing is established. Sending starts a handshake.
@@ -243,6 +250,7 @@ func (peer *Peer) stop() {
 	links := peer.getLinks()
 	peer.links.Store(new([]*Link))
 	peer.active.Store(nil)
+	peer.second.Store(nil)
 	peer.mu.Unlock()
 	for _, link := range links {
 		peer.device.wg.RemoveLink(link.wg)

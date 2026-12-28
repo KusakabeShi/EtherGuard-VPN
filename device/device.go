@@ -66,7 +66,9 @@ type Device struct {
 	l2fib       sync.Map // tap.MacAddress -> IdAndTime
 	LogLevel    mtypes.LoggerInfo
 	p2p         *p2p // nil if it is not enabled
-	Version     string
+
+	linkSettings linkSettings
+	Version      string
 
 	HttpPostCount uint64
 	JWTSecret     mtypes.JWTSecret
@@ -81,7 +83,7 @@ type IdAndTime struct {
 	Time time.Time
 }
 
-func NewDevice(tapDevice tap.Device, id mtypes.Vertex, bind *conn.MultiBind, logger *Logger, graph *path.IG, IsSuperNode bool, configpath string, econfig *mtypes.EdgeConfig, sconfig *mtypes.SuperConfig, superevents *mtypes.SUPER_Events, version string) *Device {
+func NewDevice(tapDevice tap.Device, id mtypes.Vertex, bind *conn.MultiBind, logger *Logger, graph *path.IG, IsSuperNode bool, configpath string, econfig *mtypes.EdgeConfig, sconfig *mtypes.SuperConfig, superevents *mtypes.SUPER_Events, version string) (*Device, error) {
 	device := new(Device)
 	device.closed = make(chan int)
 	device.log = logger
@@ -122,6 +124,10 @@ func NewDevice(tapDevice tap.Device, id mtypes.Vertex, bind *conn.MultiBind, log
 		device.LogLevel = econfig.LogLevel
 		device.SuperConfig.DampingFilterRadius = device.EdgeConfig.DynamicRoute.DampingFilterRadius
 	}
+	var err error
+	if device.linkSettings, err = newLinkSettings(&device.EdgeConfig.LinkSelect); err != nil {
+		return nil, fmt.Errorf("LinkSelect: %w", err)
+	}
 
 	mtu, err := tapDevice.MTU()
 	if err != nil || mtu <= 0 {
@@ -156,7 +162,8 @@ func NewDevice(tapDevice tap.Device, id mtypes.Vertex, bind *conn.MultiBind, log
 	}()
 	go device.routineReadFromTAP()
 	go device.routineTAPEvents()
-	return device
+	go device.routineProbeLinks()
+	return device, nil
 }
 
 // SetPrivateKey must be called before adding peers.

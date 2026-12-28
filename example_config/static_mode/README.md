@@ -224,10 +224,29 @@ On the same port, all uplinks need their own `Interface`, or all of them need th
 Every uplink of this node connects to every uplink of the peer with the same address family. The example above has 2x2 links in IPv4 and 1 in IPv6. Each has its own handshake. To the rest of the network they are a single connection.
 
 * Links are identified by ISP numbers, not by addresses. `Endpoints` only contains initial addresses, a link finds the new address when the other side moves. If one side has a public address, the other side can leave `Endpoints` empty.
-* Traffic stays on one link until it is dead, which takes about 12 seconds to notice. The next link uses other ISPs on both sides if possible.
 * With only one side changing its address at a time, the link stays connected. If both change at the same time, `Static: true` with a domain name connects them again after `ResetEndPointInterval`.
 * `wg` shows every link as a peer with the same public key.
 * Super mode only supports ISP 1 for now.
+
+##### Selection of the link
+
+If there are several links between two nodes, the one-way latency and the loss of each are measured all the time. Both directions are independent, so packets may return through another ISP.
+
+```yaml
+LinkSelect:
+  Mode: auto
+```
+
+LinkSelect          | Description
+--------------------|:-----
+Mode                | `auto`: use only the best link. This is the default.<br>`redundant`: send every packet on two links, the first one to arrive is used. Prefers two links which have different ISPs on both sides. This doubles the traffic, but you don't notice if one of them fails or loses packets.
+ProbeInterval       | Interval of the measurements (sec), default 1. Five times as long without traffic. A link is dead after 3 of them without an answer, so it takes about 4 seconds to change to another one.
+Tolerance           | Another link has to be better by this much (ms), default 5
+LossPenalty         | How much latency 1% of loss is worth (ms), default 10
+HoldTime            | Another link has to be better for this time (sec), default 10. It doubles each time that link fails, up to 10 minutes.
+DampingFilterRadius | The latency is the median of the last `2n+1` results, default 4
+
+`LinkMode: redundant` in `Peers` sets the mode for one node. It only affects what this node sends, the other side doesn't need the same setting.
 
 #### Run example config
 

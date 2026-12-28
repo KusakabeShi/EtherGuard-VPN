@@ -6,6 +6,7 @@
 package device
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -24,28 +25,54 @@ const minFrameLen = 12 // two MAC addresses, the EtherType follows
 // SendPacket sends a packet to the peer over its current link. packet starts with an EgHeader
 // containing src and dst. It is copied, so the caller may reuse it.
 func (device *Device) SendPacket(peer *Peer, usage path.Usage, ttl uint8, packet []byte) {
-	if peer == nil || len(packet) <= path.EgHeaderLen || len(packet) > wg.MaxContentSize {
+	if peer == nil || len(packet) <= path.EgHeaderLen || len(packet)+sequenceLen > wg.MaxContentSize {
 		return
 	}
 	link := peer.pickLink()
 	if link == nil {
 		return // no endpoint
 	}
-	if usage == path.NormalPacket && len(packet)-path.EgHeaderLen <= minFrameLen {
-		if device.LogLevel.LogNormal {
-			fmt.Printf("Normal: Send Len:%v Invalid packet: Ethernet packet too small\n", len(packet)-path.EgHeaderLen)
+	if usage == path.NormalPacket {
+		if len(packet)-path.EgHeaderLen <= minFrameLen {
+			if device.LogLevel.LogNormal {
+				fmt.Printf("Normal: Send Len:%v Invalid packet: Ethernet packet too small\n", len(packet)-path.EgHeaderLen)
+			}
+			return
 		}
+		peer.hasTraffic()
+	}
+	if second := peer.second.Load(); second != nil && second != link && second.usable() {
+		seq := peer.sequence.next()
+		device.sendOn(link, usage, ttl, packet, seq)
+		device.sendOn(second, usage, ttl, packet, seq)
 		return
 	}
-	device.logSend(link, usage, ttl, packet)
+	device.sendOn(link, usage, ttl, packet, 0)
+}
 
+func (peer *Peer) hasTraffic() {
+	if !peer.traffic.Load() { // usually it is set already, don't fight for the cache line
+		peer.traffic.Store(true)
+	}
+}
+
+// sendOn sends a copy of the packet over this link. seq is 0 if it isn't sent on another one.
+func (device *Device) sendOn(link *Link, usage path.Usage, ttl uint8, packet []byte, seq uint64) {
+	device.logSend(link, usage, ttl, packet)
 	elem := device.wg.NewOutboundElement()
-	copied := elem.Buffer()[packetOffset : packetOffset+len(packet)]
-	copy(copied, packet)
-	header, _ := path.NewEgHeader(copied[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
-	header.SetType(usage)
+	buf := elem.Buffer()[packetOffset:]
+	copy(buf, packet[:path.EgHeaderLen])
+	header, _ := path.NewEgHeader(buf[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
 	header.SetTTL(ttl)
-	link.send(elem, len(packet))
+	size := path.EgHeaderLen
+	if seq != 0 {
+		usage |= path.SequenceFlag
+		binary.BigEndian.PutUint64(buf[size:], seq)
+		size += sequenceLen
+	}
+	header.SetType(usage)
+	size += copy(buf[size:], packet[path.EgHeaderLen:])
+	link.send(elem, size)
 }
 
 func (device *Device) logSend(link *Link, usage path.Usage, ttl uint8, packet []byte) {
@@ -160,10 +187,15 @@ func (device *Device) routineReadFromTAP() {
 		if peer == nil {
 			continue
 		}
+		if peer.second.Load() != nil {
+			device.SendPacket(peer, path.NormalPacket, ttl, packet)
+			continue
+		}
 		link := peer.pickLink()
 		if link == nil {
 			continue
 		}
+		peer.hasTraffic()
 		device.logSend(link, path.NormalPacket, ttl, packet)
 		header.SetType(path.NormalPacket)
 		header.SetTTL(ttl)

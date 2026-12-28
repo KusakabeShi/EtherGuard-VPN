@@ -36,6 +36,7 @@ type EdgeConfig struct {
 	NextHopTable          NextHopTable     `yaml:"NextHopTable"`
 	ResetEndPointInterval float64          `yaml:"ResetEndPointInterval"`
 	Uplinks               UplinkTable      `yaml:"Uplinks,omitempty"`
+	LinkSelect            LinkSelectInfo   `yaml:"LinkSelect,omitempty"`
 	Peers                 []PeerInfo       `yaml:"Peers"`
 }
 
@@ -97,6 +98,22 @@ type PeerInfo struct {
 	Static              bool   `yaml:"Static"`
 
 	Endpoints EndpointTable `yaml:"Endpoints,omitempty"` // takes precedence over EndPoint
+	LinkMode  string        `yaml:"LinkMode,omitempty"`  // default: Mode of LinkSelect
+}
+
+const (
+	LinkAuto      = "auto"      // use the best link
+	LinkRedundant = "redundant" // send everything on two links
+)
+
+// LinkSelectInfo describes which link is used if there are several between two nodes. 0 means the default.
+type LinkSelectInfo struct {
+	Mode                string  `yaml:"Mode,omitempty"`                // LinkAuto (default) or LinkRedundant
+	ProbeInterval       float64 `yaml:"ProbeInterval,omitempty"`       // seconds, 1
+	Tolerance           float64 `yaml:"Tolerance,omitempty"`           // ms another link has to be better, 5
+	LossPenalty         float64 `yaml:"LossPenalty,omitempty"`         // ms for 1% of loss, 10
+	HoldTime            float64 `yaml:"HoldTime,omitempty"`            // seconds another link has to be better, 10
+	DampingFilterRadius uint64  `yaml:"DampingFilterRadius,omitempty"` // latency is the median of 2n+1 values, 4
 }
 
 type SuperPeerInfo struct {

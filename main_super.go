@@ -147,10 +147,16 @@ func Super(configPath string, useUAPI bool, printExample bool) (err error) {
 		}
 	}
 	thetap4, _ := tap.CreateDummyTAP()
-	httpobj.http_device4 = device.NewDevice(thetap4, mtypes.NodeID_SuperNode, superBind(EnabledAf.GetOnly4(), sconfig.PrivKeyV4, &sconfig), logger4, httpobj.http_graph, true, configPath, nil, &sconfig, httpobj.http_super_chains, Version)
+	httpobj.http_device4, err = device.NewDevice(thetap4, mtypes.NodeID_SuperNode, superBind(EnabledAf.GetOnly4(), sconfig.PrivKeyV4, &sconfig), logger4, httpobj.http_graph, true, configPath, nil, &sconfig, httpobj.http_super_chains, Version)
+	if err != nil {
+		return err
+	}
 	defer httpobj.http_device4.Close()
 	thetap6, _ := tap.CreateDummyTAP()
-	httpobj.http_device6 = device.NewDevice(thetap6, mtypes.NodeID_SuperNode, superBind(EnabledAf.GetOnly6(), sconfig.PrivKeyV6, &sconfig), logger6, httpobj.http_graph, true, configPath, nil, &sconfig, httpobj.http_super_chains, Version)
+	httpobj.http_device6, err = device.NewDevice(thetap6, mtypes.NodeID_SuperNode, superBind(EnabledAf.GetOnly6(), sconfig.PrivKeyV6, &sconfig), logger6, httpobj.http_graph, true, configPath, nil, &sconfig, httpobj.http_super_chains, Version)
+	if err != nil {
+		return err
+	}
 	defer httpobj.http_device6.Close()
 	if sconfig.PrivKeyV4 != "" {
 		pk4, err := device.Str2PriKey(sconfig.PrivKeyV4)

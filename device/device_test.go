@@ -76,7 +76,10 @@ func newConfiguredNode(t *testing.T, config *mtypes.EdgeConfig, uplinks []conn.U
 	}
 	graph.SetNHTable(nh)
 	n := &testNode{id: id, tap: &testTap{in: make(chan []byte), out: make(chan []byte, 100), events: make(chan tap.Event, 1), closed: make(chan struct{})}}
-	n.Device = NewDevice(n.tap, id, conn.NewMultiBind(uplinks, 0), NewLogger(LogLevelSilent, ""), graph, false, "", config, nil, nil, "test")
+	n.Device, err = NewDevice(n.tap, id, conn.NewMultiBind(uplinks, 0), NewLogger(LogLevelSilent, ""), graph, false, "", config, nil, nil, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
 	n.key, _ = RandomKeyPair()
 	if err := n.SetPrivateKey(n.key); err != nil {
 		t.Fatal(err)

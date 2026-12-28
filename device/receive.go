@@ -7,6 +7,7 @@ package device
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"time"
 
@@ -49,6 +50,20 @@ func (device *Device) receivePacket(link *Link, buf []byte, offset int) (written
 		return false
 	}
 	header, _ := path.NewEgHeader(packet[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
+	if usage := header.GetType(); usage&path.SequenceFlag != 0 {
+		if len(packet) <= path.EgHeaderLen+sequenceLen {
+			device.log.Errorf("Invalid sequence number from peer %v", peer.ID.ToString())
+			return false
+		}
+		if !peer.duplicates.isNew(binary.BigEndian.Uint64(packet[path.EgHeaderLen:])) {
+			return false
+		}
+		header.SetType(usage &^ path.SequenceFlag)
+		copy(packet[sequenceLen:], packet[:path.EgHeaderLen])
+		offset += sequenceLen
+		packet = buf[offset:]
+		header, _ = path.NewEgHeader(packet[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
+	}
 	src_nodeID, dst_nodeID := header.GetSrc(), header.GetDst()
 	packet_type, ttl := header.GetType(), header.GetTTL()
 	body := packet[path.EgHeaderLen:]
@@ -56,6 +71,11 @@ func (device *Device) receivePacket(link *Link, buf []byte, offset int) (written
 		if device.LogLevel.LogTransit {
 			fmt.Printf("Transit: Invalid packet usage:%v ttl:%v, content %v PL:%v S:%v D:%v From:%v IP:%v\n", packet_type.ToString(), ttl, base64.StdEncoding.EncodeToString(packet), len(packet), src_nodeID.ToString(), dst_nodeID.ToString(), peer.ID.ToString(), link.dst())
 		}
+		return false
+	}
+
+	if packet_type == path.LinkProbe {
+		device.receiveProbe(link, body)
 		return false
 	}
 

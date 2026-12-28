@@ -134,7 +134,10 @@ func Edge(configPath string, useUAPI bool, printExample bool) (err error) {
 		}
 	}
 
-	the_device := device.NewDevice(thetap, econfig.NodeID, conn.NewMultiBind(uplinks, uint16(econfig.ListenPort)), logger, graph, false, configPath, &econfig, nil, nil, Version)
+	the_device, err := device.NewDevice(thetap, econfig.NodeID, conn.NewMultiBind(uplinks, uint16(econfig.ListenPort)), logger, graph, false, configPath, &econfig, nil, nil, Version)
+	if err != nil {
+		return err
+	}
 	defer the_device.Close()
 	pk, err := device.Str2PriKey(econfig.PrivKey)
 	if err != nil {
@@ -311,6 +314,9 @@ func addPeer(the_device *device.Device, peerconf mtypes.PeerInfo, af conn.Enable
 		return nil
 	}
 	peer.SetPSK(psk)
+	if err := peer.SetLinkMode(peerconf.LinkMode); err != nil {
+		return err
+	}
 	if len(endpoints) > 0 {
 		return peer.SetEndpoints(endpoints, peerconf.Static)
 	}
