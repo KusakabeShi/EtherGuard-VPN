@@ -227,7 +227,7 @@ Every uplink of this node connects to every uplink of the peer with the same add
 * Traffic stays on one link until it is dead, which takes about 12 seconds to notice. The next link uses other ISPs on both sides if possible.
 * With only one side changing its address at a time, the link stays connected. If both change at the same time, `Static: true` with a domain name connects them again after `ResetEndPointInterval`.
 * `wg` shows every link as a peer with the same public key.
-* Super mode and P2P mode only support ISP 1 for now.
+* Super mode only supports ISP 1 for now.
 
 #### Run example config
 

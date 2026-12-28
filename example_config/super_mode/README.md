@@ -111,7 +111,7 @@ If there are any changes of this table, it will distribute `UpdateNhTable` to al
 ### ServerUpdate
 Send message to EdgeMode from SuperNode
 1. Turn off EdgeNode  
-    * Version Not match
+    * Version Not match (the patch version may differ)
     * Wrong NodeID
     * Deleted by SuperNode
 2. Notify EdgeNode there are something new
@@ -335,7 +335,6 @@ SendPingInterval     | The interval that send pings/pongs between EdgeNodes(sec)
 PeerAliveTimeout     | The time of inactive which marks peer offline(sec)
 TimeoutCheckInterval | The interval of check PeerAliveTimeout(sec)
 ConnNextTry          | After marked offline, the interval of switching Endpoint(sec)
-DupCheckTimeout      | Duplication chack timeout.(sec)
 [AdditionalCost](#AdditionalCost)     | AdditionalCost(unit:ms)
 SaveNewPeers         | Save peer info to local file.
 [SuperNode](#SuperNode)          | SuperNode related configs

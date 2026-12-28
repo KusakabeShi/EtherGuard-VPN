@@ -238,7 +238,7 @@ Port      | 預設是`ListenPort`
 * 流量會固定走同一條鏈路，直到它斷線，大約 12 秒會發現。接著優先換到兩邊 ISP 都不同的鏈路
 * 一次只有一邊換地址時不會斷線。兩邊同時換的話，`Static: true`加上域名，會在`ResetEndPointInterval`之後重新連上
 * `wg`會把每條鏈路顯示成一個 peer，公鑰都一樣
-* Super mode 和 P2P mode 目前只支援 ISP 1
+* Super mode 目前只支援 ISP 1
 
 #### Run example config
 

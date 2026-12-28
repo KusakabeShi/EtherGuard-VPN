@@ -126,7 +126,7 @@ Super node收到Pong以後，就會更新它裡面的`Distance matrix`，並且�
 ### ServerUpdate
 通知EdgeNode有事情發生
 1. 關閉EdgeNode程式  
-    * 版本號不匹配
+    * 版本號不匹配（小版本可以不同）
     * 該edge的NodeID配置錯誤
     * 該Edge被刪除
 2. 通知EdgeNode有更新
@@ -350,7 +350,6 @@ SendPingInterval     | 發送Ping訊息的間隔(秒)
 PeerAliveTimeout     | 被標記為離線所需的無反應時間(秒)
 TimeoutCheckInterval | 檢查間格(秒)，檢查是否有任何peer超時，若有就標記
 ConnNextTry          | 被標記以後，嘗試下一個endpoint的間隔(秒)
-DupCheckTimeout      | 重複封包檢查的timeout(秒)<br>完全相同的封包收第二次會被丟棄
 [AdditionalCost](#AdditionalCost)     | 繞路成本(毫秒)。僅限SuperNode設定-1時生效
 SaveNewPeers         | 是否把下載來的鄰居資訊存到本地設定檔裡面
 [SuperNode](#SuperNode)          | SuperNode相關設定
