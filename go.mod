@@ -17,10 +17,15 @@ require (
 	gopkg.in/yaml.v2 v2.4.0
 )
 
+require golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
+
 require (
 	github.com/KusakabeSi/go-ordered-map v0.3.0 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/kr/text v0.2.0 // indirect
 	github.com/lunixbochs/struc v0.0.0-20241101090106-8d528fa2c543 // indirect
 	golang.org/x/net v0.57.0 // indirect
+	golang.zx2c4.com/wireguard v0.0.0
 )
+
+replace golang.zx2c4.com/wireguard => ./wireguard-go

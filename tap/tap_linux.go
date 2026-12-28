@@ -28,7 +28,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/KusakabeSi/EtherGuard-VPN/mtypes"
-	"github.com/KusakabeSi/EtherGuard-VPN/rwcancel"
+	"golang.zx2c4.com/wireguard/rwcancel"
 )
 
 const (

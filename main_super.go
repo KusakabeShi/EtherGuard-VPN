@@ -9,11 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -22,7 +20,6 @@ import (
 	"github.com/KusakabeSi/EtherGuard-VPN/conn"
 	"github.com/KusakabeSi/EtherGuard-VPN/device"
 	"github.com/KusakabeSi/EtherGuard-VPN/gencfg"
-	"github.com/KusakabeSi/EtherGuard-VPN/ipc"
 	"github.com/KusakabeSi/EtherGuard-VPN/mtypes"
 	"github.com/KusakabeSi/EtherGuard-VPN/path"
 	"github.com/KusakabeSi/EtherGuard-VPN/tap"
@@ -65,7 +62,7 @@ func printExampleSuperConf() {
 	fmt.Print(string(scprint))
 }
 
-func Super(configPath string, useUAPI bool, printExample bool, bindmode string) (err error) {
+func Super(configPath string, useUAPI bool, printExample bool) (err error) {
 	if printExample {
 		printExampleSuperConf()
 		return nil
@@ -150,10 +147,10 @@ func Super(configPath string, useUAPI bool, printExample bool, bindmode string) 
 		}
 	}
 	thetap4, _ := tap.CreateDummyTAP()
-	httpobj.http_device4 = device.NewDevice(thetap4, mtypes.NodeID_SuperNode, conn.NewDefaultBind(EnabledAf.GetOnly4(), bindmode, sconfig.FwMark), logger4, httpobj.http_graph, true, configPath, nil, &sconfig, httpobj.http_super_chains, Version)
+	httpobj.http_device4 = device.NewDevice(thetap4, mtypes.NodeID_SuperNode, superBind(EnabledAf.GetOnly4(), sconfig.PrivKeyV4, &sconfig), logger4, httpobj.http_graph, true, configPath, nil, &sconfig, httpobj.http_super_chains, Version)
 	defer httpobj.http_device4.Close()
 	thetap6, _ := tap.CreateDummyTAP()
-	httpobj.http_device6 = device.NewDevice(thetap6, mtypes.NodeID_SuperNode, conn.NewDefaultBind(EnabledAf.GetOnly6(), bindmode, sconfig.FwMark), logger6, httpobj.http_graph, true, configPath, nil, &sconfig, httpobj.http_super_chains, Version)
+	httpobj.http_device6 = device.NewDevice(thetap6, mtypes.NodeID_SuperNode, superBind(EnabledAf.GetOnly6(), sconfig.PrivKeyV6, &sconfig), logger6, httpobj.http_graph, true, configPath, nil, &sconfig, httpobj.http_super_chains, Version)
 	defer httpobj.http_device6.Close()
 	if sconfig.PrivKeyV4 != "" {
 		pk4, err := device.Str2PriKey(sconfig.PrivKeyV4)
@@ -161,10 +158,9 @@ func Super(configPath string, useUAPI bool, printExample bool, bindmode string) 
 			fmt.Println("Error decode base64 ", err)
 			return err
 		}
-		httpobj.http_device4.SetPrivateKey(pk4)
-		httpobj.http_device4.IpcSet("fwmark=" + fmt.Sprint(sconfig.FwMark) + "\n")
-		httpobj.http_device4.IpcSet("listen_port=" + strconv.Itoa(sconfig.ListenPort) + "\n")
-		httpobj.http_device4.IpcSet("replace_peers=true\n")
+		if err := httpobj.http_device4.SetPrivateKey(pk4); err != nil {
+			return err
+		}
 	}
 
 	if sconfig.PrivKeyV6 != "" {
@@ -173,10 +169,9 @@ func Super(configPath string, useUAPI bool, printExample bool, bindmode string) 
 			fmt.Println("Error decode base64 ", err)
 			return err
 		}
-		httpobj.http_device6.SetPrivateKey(pk6)
-		httpobj.http_device6.IpcSet("fwmark=" + fmt.Sprint(sconfig.FwMark) + "\n")
-		httpobj.http_device6.IpcSet("listen_port=" + strconv.Itoa(sconfig.ListenPort) + "\n")
-		httpobj.http_device6.IpcSet("replace_peers=true\n")
+		if err := httpobj.http_device6.SetPrivateKey(pk6); err != nil {
+			return err
+		}
 	}
 
 	for _, peerconf := range sconfig.Peers {
@@ -267,12 +262,11 @@ func super_peeradd(peerconf mtypes.SuperPeerInfo) error {
 		if err != nil {
 			return fmt.Errorf("error create peer id :%v", err)
 		}
-		peer4.StaticConn = false
 		if peerconf.PSKey != "" {
 			peer4.SetPSK(psk)
 		}
 		if peerconf.EndPoint != "" {
-			err = peer4.SetEndpointFromConnURL(peerconf.EndPoint, conn.EnabledAf4, 0, true)
+			err = peer4.SetEndpointFromConnURL(peerconf.EndPoint, conn.EnabledAf4, true)
 			if err != nil {
 				if httpobj.http_sconfig.LogLevel.LogInternal {
 					fmt.Printf("Internal: Set endpoint failed:%v\n", err)
@@ -292,12 +286,11 @@ func super_peeradd(peerconf mtypes.SuperPeerInfo) error {
 		if err != nil {
 			return fmt.Errorf("error create peer id :%v", err)
 		}
-		peer6.StaticConn = false
 		if peerconf.PSKey != "" {
 			peer6.SetPSK(psk)
 		}
 		if peerconf.EndPoint != "" {
-			err = peer6.SetEndpointFromConnURL(peerconf.EndPoint, conn.EnabledAf6, 0, true)
+			err = peer6.SetEndpointFromConnURL(peerconf.EndPoint, conn.EnabledAf6, true)
 			if err != nil {
 				if httpobj.http_sconfig.LogLevel.LogInternal {
 					fmt.Printf("Internal: Set endpoint failed:%v\n", err)
@@ -360,10 +353,10 @@ func super_peerdel_notify(toDelete mtypes.Vertex, PubKey string) {
 		header.SetDst(toDelete)
 
 		peer4 := httpobj.http_device4.LookupPeerByStr(PubKey)
-		httpobj.http_device4.SendPacket(peer4, path.ServerUpdate, 0, buf, device.MessageTransportOffsetContent)
+		httpobj.http_device4.SendPacket(peer4, path.ServerUpdate, 0, buf)
 
 		peer6 := httpobj.http_device6.LookupPeerByStr(PubKey)
-		httpobj.http_device6.SendPacket(peer6, path.ServerUpdate, 0, buf, device.MessageTransportOffsetContent)
+		httpobj.http_device6.SendPacket(peer6, path.ServerUpdate, 0, buf)
 		time.Sleep(mtypes.S2TD(0.1))
 	}
 	httpobj.http_device4.RemovePeerByID(toDelete)
@@ -495,10 +488,10 @@ func PushNhTable(force bool) {
 		}
 		if force || peerstate.NhTableState.Load().(string) != httpobj.http_NhTable_Hash {
 			if peer := httpobj.http_device4.LookupPeerByStr(pkstr); peer != nil && peer.GetEndpointDstStr() != "" {
-				httpobj.http_device4.SendPacket(peer, path.ServerUpdate, 0, buf, device.MessageTransportOffsetContent)
+				httpobj.http_device4.SendPacket(peer, path.ServerUpdate, 0, buf)
 			}
 			if peer := httpobj.http_device6.LookupPeerByStr(pkstr); peer != nil && peer.GetEndpointDstStr() != "" {
-				httpobj.http_device6.SendPacket(peer, path.ServerUpdate, 0, buf, device.MessageTransportOffsetContent)
+				httpobj.http_device6.SendPacket(peer, path.ServerUpdate, 0, buf)
 			}
 		}
 	}
@@ -528,10 +521,10 @@ func PushPeerinfo(force bool) {
 		}
 		if force || peerstate.PeerInfoState.Load().(string) != httpobj.http_PeerInfo_hash {
 			if peer := httpobj.http_device4.LookupPeerByStr(pkstr); peer != nil {
-				httpobj.http_device4.SendPacket(peer, path.ServerUpdate, 0, buf, device.MessageTransportOffsetContent)
+				httpobj.http_device4.SendPacket(peer, path.ServerUpdate, 0, buf)
 			}
 			if peer := httpobj.http_device6.LookupPeerByStr(pkstr); peer != nil {
-				httpobj.http_device6.SendPacket(peer, path.ServerUpdate, 0, buf, device.MessageTransportOffsetContent)
+				httpobj.http_device6.SendPacket(peer, path.ServerUpdate, 0, buf)
 			}
 		}
 	}
@@ -563,48 +556,20 @@ func PushServerParams(force bool) {
 			copy(buf[path.EgHeaderLen:], body)
 
 			if peer := httpobj.http_device4.LookupPeerByStr(pkstr); peer != nil {
-				httpobj.http_device4.SendPacket(peer, path.ServerUpdate, 0, buf, device.MessageTransportOffsetContent)
+				httpobj.http_device4.SendPacket(peer, path.ServerUpdate, 0, buf)
 			}
 			if peer := httpobj.http_device6.LookupPeerByStr(pkstr); peer != nil {
-				httpobj.http_device6.SendPacket(peer, path.ServerUpdate, 0, buf, device.MessageTransportOffsetContent)
+				httpobj.http_device6.SendPacket(peer, path.ServerUpdate, 0, buf)
 			}
 		}
 	}
 }
 
-func startUAPI(interfaceName string, logger *device.Logger, the_device *device.Device, errs chan error) (net.Listener, error) {
-	fileUAPI, err := func() (*os.File, error) {
-		uapiFdStr := os.Getenv(ENV_EG_UAPI_FD)
-		if uapiFdStr == "" {
-			return ipc.UAPIOpen(interfaceName)
-		}
-		// use supplied fd
-		fd, err := strconv.ParseUint(uapiFdStr, 10, 32)
-		if err != nil {
-			return nil, err
-		}
-		return os.NewFile(uintptr(fd), ""), nil
-	}()
-	if err != nil {
-		fmt.Printf("Error create UAPI socket \n")
-		return nil, err
+// superBind returns the socket for one address family of the supernode. Without a key it is not in use.
+func superBind(af conn.EnabledAf, privKey string, sconfig *mtypes.SuperConfig) *conn.MultiBind {
+	var uplinks []conn.Uplink
+	if privKey != "" {
+		uplinks = conn.DefaultUplinks(af, sconfig.FwMark)
 	}
-	uapi, err := ipc.UAPIListen(interfaceName, fileUAPI)
-	if err != nil {
-		logger.Errorf("Failed to listen on uapi socket: %v", err)
-		return nil, err
-	}
-
-	go func() {
-		for {
-			conn, err := uapi.Accept()
-			if err != nil {
-				errs <- err
-				return
-			}
-			go the_device.IpcHandle(conn)
-		}
-	}()
-	logger.Verbosef("UAPI listener started")
-	return uapi, err
+	return conn.NewMultiBind(uplinks, uint16(sconfig.ListenPort))
 }

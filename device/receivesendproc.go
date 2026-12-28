@@ -11,8 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc32"
-	"io/ioutil"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -25,149 +24,7 @@ import (
 	"github.com/KusakabeSi/EtherGuard-VPN/path"
 	"github.com/KusakabeSi/EtherGuard-VPN/tap"
 	"github.com/golang-jwt/jwt"
-	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
 )
-
-type packet_send_params struct {
-	peer *Peer
-	elem *QueueOutboundElement
-}
-
-func (device *Device) SendPacket(peer *Peer, usage path.Usage, ttl uint8, packet []byte, offset int) {
-	if peer == nil {
-		return
-	} else if peer.endpoint == nil {
-		return
-	}
-	if usage == path.NormalPacket && len(packet)-path.EgHeaderLen <= 12 {
-		if device.LogLevel.LogNormal {
-			fmt.Printf("Normal: Send Len:%v Invalid packet: Ethernet packet too small\n", len(packet)-path.EgHeaderLen)
-		}
-		return
-	}
-
-	if device.LogLevel.LogNormal {
-		EgHeader, _ := path.NewEgHeader(packet[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
-		if usage == path.NormalPacket && EgHeader.GetSrc() == device.ID {
-			dst_nodeID := EgHeader.GetDst()
-			packet_len := len(packet) - path.EgHeaderLen
-			fmt.Printf("Normal: Send Len:%v S:%v D:%v TTL:%v To:%v IP:%v:\n", packet_len, device.ID.ToString(), dst_nodeID.ToString(), ttl, peer.ID.ToString(), peer.GetEndpointDstStr())
-			if device.LogLevel.DumpNormal {
-				packet_dump := gopacket.NewPacket(packet[path.EgHeaderLen:], layers.LayerTypeEthernet, gopacket.Default)
-				fmt.Println(packet_dump.Dump())
-			}
-		}
-	}
-	if device.LogLevel.LogControl {
-		EgHeader, _ := path.NewEgHeader(packet[:path.EgHeaderLen], device.EdgeConfig.Interface.MTU)
-		if usage != path.NormalPacket {
-			if peer.GetEndpointDstStr() != "" {
-				src_nodeID := EgHeader.GetSrc()
-				dst_nodeID := EgHeader.GetDst()
-				fmt.Printf("Control: Send %v S:%v D:%v TTL:%v To:%v IP:%v\n", device.sprint_received(usage, packet[path.EgHeaderLen:]), src_nodeID.ToString(), dst_nodeID.ToString(), ttl, peer.ID.ToString(), peer.GetEndpointDstStr())
-			}
-		}
-	}
-	var elem *QueueOutboundElement
-	elem = device.NewOutboundElement()
-	copy(elem.buffer[offset:offset+len(packet)], packet)
-	elem.Type = usage
-	elem.TTL = ttl
-	elem.packet = elem.buffer[offset : offset+len(packet)]
-	device.chan_send_packet <- &packet_send_params{
-		peer: peer,
-		elem: elem,
-	}
-}
-
-func (device *Device) RoutineSendPacket() {
-	var elem *QueueOutboundElement
-	for {
-		if elem != nil {
-			device.PutMessageBuffer(elem.buffer)
-			device.PutOutboundElement(elem)
-		}
-		elem = device.NewOutboundElement()
-		params := <-device.chan_send_packet
-		elem := params.elem
-		peer := params.peer
-		if peer.isRunning.Get() {
-			peer.StagePacket(elem)
-			elem = nil
-			peer.SendStagedPackets()
-		}
-	}
-}
-
-func (device *Device) BoardcastPacket(skip_list map[mtypes.Vertex]bool, usage path.Usage, ttl uint8, packet []byte, offset int) { // Send packet to all connected peers
-	send_list := device.graph.GetBoardcastList(device.ID)
-	for node_id := range skip_list {
-		send_list[node_id] = false
-	}
-	device.peers.RLock()
-	for node_id, should_send := range send_list {
-		if should_send {
-			peer_out := device.peers.IDMap[node_id]
-			go device.SendPacket(peer_out, usage, ttl, packet, offset)
-		}
-	}
-	device.peers.RUnlock()
-}
-
-func (device *Device) SpreadPacket(skip_list map[mtypes.Vertex]bool, usage path.Usage, ttl uint8, packet []byte, offset int) { // Send packet to all peers no matter it is alive
-	device.peers.RLock()
-	for peer_id, peer_out := range device.peers.IDMap {
-		if _, ok := skip_list[peer_id]; ok {
-			if device.LogLevel.LogTransit && peer_out.endpoint != nil {
-				fmt.Printf("Transit: Skipped Spread Packet packet Me:%v To:%d  TTL:%v\n", device.ID, peer_out.ID, ttl)
-			}
-			continue
-		}
-		go device.SendPacket(peer_out, usage, ttl, packet, offset)
-	}
-	device.peers.RUnlock()
-}
-
-func (device *Device) TransitBoardcastPacket(src_nodeID mtypes.Vertex, in_id mtypes.Vertex, usage path.Usage, ttl uint8, packet []byte, offset int) {
-	node_boardcast_list, errs := device.graph.GetBoardcastThroughList(device.ID, in_id, src_nodeID)
-	if device.LogLevel.LogControl {
-		for _, err := range errs {
-			fmt.Printf("Internal: Can't boardcast: %v", err)
-		}
-	}
-	device.peers.RLock()
-	for peer_id := range node_boardcast_list {
-		peer_out := device.peers.IDMap[peer_id]
-		if device.LogLevel.LogTransit && peer_out != nil {
-			fmt.Printf("Transit: Transfer From:%v Me:%v To:%v S:%v D:%v TTL:%v\n", in_id, device.ID, peer_out.ID, src_nodeID.ToString(), peer_out.ID.ToString(), ttl)
-		}
-		go device.SendPacket(peer_out, usage, ttl, packet, offset)
-	}
-	device.peers.RUnlock()
-}
-
-func (device *Device) Send2Super(usage path.Usage, ttl uint8, packet []byte, offset int) {
-	device.peers.RLock()
-	if device.EdgeConfig.DynamicRoute.SuperNode.UseSuperNode {
-		for _, peer_out := range device.peers.SuperPeer {
-			/*if device.LogTransit {
-				fmt.Printf("Send to supernode %s\n", peer_out.endpoint.DstToString())
-			}*/
-			go device.SendPacket(peer_out, usage, ttl, packet, offset)
-		}
-	}
-	device.peers.RUnlock()
-}
-
-func (device *Device) CheckNoDup(packet []byte) bool {
-	hasher := crc32.New(crc32.MakeTable(crc32.Castagnoli))
-	hasher.Write(packet)
-	crc32result := hasher.Sum32()
-	_, ok := device.DupData.Load(crc32result)
-	device.DupData.Set(crc32result, true)
-	return !ok
-}
 
 func (device *Device) process_received(msg_type path.Usage, peer *Peer, body []byte) (err error) {
 	if device.IsSuperNode {
@@ -286,7 +143,7 @@ func (device *Device) GeneratePingPacket(src_nodeID mtypes.Vertex, request_reply
 func (device *Device) SendPing(peer *Peer, times int, replies int, interval float64) {
 	for i := 0; i < times; i++ {
 		packet, usage, ttl, _ := device.GeneratePingPacket(device.ID, replies)
-		device.SendPacket(peer, usage, ttl, packet, MessageTransportOffsetContent)
+		device.SendPacket(peer, usage, ttl, packet)
 		time.Sleep(mtypes.S2TD(interval))
 	}
 }
@@ -334,7 +191,7 @@ func (device *Device) server_process_RegisterMsg(peer *Peer, content mtypes.Regi
 		header.SetSrc(device.ID)
 		copy(buf[path.EgHeaderLen:], body)
 		header.SetDst(mtypes.NodeID_SuperNode)
-		device.SendPacket(peer, path.ServerUpdate, 0, buf, MessageTransportOffsetContent)
+		device.SendPacket(peer, path.ServerUpdate, 0, buf)
 		return nil
 	}
 	device.Chan_server_register <- content
@@ -370,11 +227,11 @@ func (device *Device) process_ping(peer *Peer, content mtypes.PingMsg) error {
 	copy(buf[path.EgHeaderLen:], body)
 	if device.EdgeConfig.DynamicRoute.SuperNode.UseSuperNode {
 		header.SetDst(mtypes.NodeID_SuperNode)
-		device.Send2Super(path.PongPacket, 0, buf, MessageTransportOffsetContent)
+		device.Send2Super(path.PongPacket, 0, buf)
 	}
 	if device.EdgeConfig.DynamicRoute.P2P.UseP2P {
 		header.SetDst(mtypes.NodeID_Spread)
-		device.SpreadPacket(make(map[mtypes.Vertex]bool), path.PongPacket, device.EdgeConfig.DefaultTTL, buf, MessageTransportOffsetContent)
+		device.SpreadPacket(make(map[mtypes.Vertex]bool), path.PongPacket, device.EdgeConfig.DefaultTTL, buf)
 	}
 	go device.SendPing(peer, content.RequestReply, 0, 3)
 	return nil
@@ -385,7 +242,7 @@ func (device *Device) process_pong(peer *Peer, content mtypes.PongMsg) error {
 		if time.Now().After(device.graph.NhTableExpire) {
 			device.graph.UpdateLatency(content.Src_nodeID, content.Dst_nodeID, content.Timediff, device.EdgeConfig.DynamicRoute.PeerAliveTimeout, content.AdditionalCost, true, false)
 		}
-		if !peer.AskedForNeighbor {
+		if !peer.AskedForNeighbor.Load() {
 			QueryPeerMsg := mtypes.QueryPeerMsg{
 				Request_ID: uint32(device.ID),
 			}
@@ -398,7 +255,7 @@ func (device *Device) process_pong(peer *Peer, content mtypes.PongMsg) error {
 			header.SetSrc(device.ID)
 			header.SetDst(mtypes.NodeID_Spread)
 			copy(buf[path.EgHeaderLen:], body)
-			device.SendPacket(peer, path.QueryPeer, device.EdgeConfig.DefaultTTL, buf, MessageTransportOffsetContent)
+			device.SendPacket(peer, path.QueryPeer, device.EdgeConfig.DefaultTTL, buf)
 		}
 	}
 	return nil
@@ -421,12 +278,12 @@ func (device *Device) process_UpdatePeerMsg(peer *Peer, State_hash string) error
 		downloadurl := device.EdgeConfig.DynamicRoute.SuperNode.EndpointEdgeAPIUrl + "/edge/peerinfo" ////////////////////////////////////////////////////////////////////////////////////////////////
 		req, err := http.NewRequest("GET", downloadurl, nil)
 		if err != nil {
-			device.log.Errorf(err.Error())
+			device.log.Errorf("%v", err)
 			return err
 		}
 		q := req.URL.Query()
 		q.Add("NodeID", device.ID.ToString())
-		q.Add("PubKey", device.staticIdentity.publicKey.ToString())
+		q.Add("PubKey", device.publicKey.ToString())
 		q.Add("State", State_hash)
 		req.URL.RawQuery = q.Encode()
 		if device.LogLevel.LogControl {
@@ -434,31 +291,31 @@ func (device *Device) process_UpdatePeerMsg(peer *Peer, State_hash string) error
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			device.log.Errorf(err.Error())
+			device.log.Errorf("%v", err)
 			return err
 		}
 		defer resp.Body.Close()
-		allbytes, err := ioutil.ReadAll(resp.Body)
+		allbytes, err := io.ReadAll(resp.Body)
 		if err != nil {
-			device.log.Errorf(err.Error())
+			device.log.Errorf("%v", err)
 			return err
 		}
 		if resp.StatusCode != 200 {
-			device.log.Errorf("Control: Download peerinfo failed: " + strconv.Itoa(resp.StatusCode) + " " + string(allbytes))
+			device.log.Errorf("Control: Download peerinfo failed: %v", strconv.Itoa(resp.StatusCode)+" "+string(allbytes))
 			return nil
 		}
 		if device.LogLevel.LogControl {
 			fmt.Println("Control: Download peerinfo result :" + string(allbytes))
 		}
 		if err := json.Unmarshal(allbytes, &peer_infos); err != nil {
-			device.log.Errorf("JSON decode error:", err.Error())
+			device.log.Errorf("JSON decode error: %v", err)
 			return err
 		}
 
 		for _, thepeer := range device.edgePeers() {
 			nodeID := thepeer.ID
-			pk := thepeer.handshake.remoteStatic
-			psk := thepeer.handshake.presharedKey
+			pk := thepeer.PublicKey
+			psk := thepeer.getPSK()
 			if val, ok := peer_infos[pk.ToString()]; ok {
 				if val.NodeID != nodeID {
 					device.RemovePeer(pk)
@@ -476,10 +333,10 @@ func (device *Device) process_UpdatePeerMsg(peer *Peer, State_hash string) error
 		for PubKey, peerinfo := range peer_infos {
 			sk, err := Str2PubKey(PubKey)
 			if err != nil {
-				device.log.Errorf("Error decode base64:", err)
+				device.log.Errorf("Error decode base64: %v", err)
 				continue
 			}
-			if bytes.Equal(sk[:], device.staticIdentity.publicKey[:]) {
+			if sk == device.publicKey {
 				continue
 			}
 			thepeer := device.LookupPeer(sk)
@@ -505,7 +362,7 @@ func (device *Device) process_UpdatePeerMsg(peer *Peer, State_hash string) error
 			if peerinfo.PSKey != "" {
 				pk, err := Str2PSKey(peerinfo.PSKey)
 				if err != nil {
-					device.log.Errorf("Error decode base64:", err)
+					device.log.Errorf("Error decode base64: %v", err)
 					continue
 				}
 				thepeer.SetPSK(pk)
@@ -542,12 +399,12 @@ func (device *Device) process_UpdateNhTableMsg(peer *Peer, State_hash string) er
 		downloadurl := device.EdgeConfig.DynamicRoute.SuperNode.EndpointEdgeAPIUrl + "/edge/nhtable" ////////////////////////////////////////////////////////////////////////////////////////////////
 		req, err := http.NewRequest("GET", downloadurl, nil)
 		if err != nil {
-			device.log.Errorf(err.Error())
+			device.log.Errorf("%v", err)
 			return err
 		}
 		q := req.URL.Query()
 		q.Add("NodeID", device.ID.ToString())
-		q.Add("PubKey", device.staticIdentity.publicKey.ToString())
+		q.Add("PubKey", device.publicKey.ToString())
 		q.Add("State", State_hash)
 		req.URL.RawQuery = q.Encode()
 		if device.LogLevel.LogControl {
@@ -555,24 +412,24 @@ func (device *Device) process_UpdateNhTableMsg(peer *Peer, State_hash string) er
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			device.log.Errorf(err.Error())
+			device.log.Errorf("%v", err)
 			return err
 		}
 		defer resp.Body.Close()
-		allbytes, err := ioutil.ReadAll(resp.Body)
+		allbytes, err := io.ReadAll(resp.Body)
 		if err != nil {
-			device.log.Errorf(err.Error())
+			device.log.Errorf("%v", err)
 			return err
 		}
 		if resp.StatusCode != 200 {
-			device.log.Errorf("Control: Download NhTable failed: " + strconv.Itoa(resp.StatusCode) + " " + string(allbytes))
+			device.log.Errorf("Control: Download NhTable failed: %v", strconv.Itoa(resp.StatusCode)+" "+string(allbytes))
 			return nil
 		}
 		if device.LogLevel.LogControl {
 			fmt.Println("Control: Download NhTable result :" + string(allbytes))
 		}
 		if err := json.Unmarshal(allbytes, &NhTable); err != nil {
-			device.log.Errorf("JSON decode error:", err.Error())
+			device.log.Errorf("JSON decode error: %v", err)
 			return err
 		}
 		device.graph.SetNHTable(NhTable)
@@ -597,12 +454,12 @@ func (device *Device) process_UpdateSuperParamsMsg(peer *Peer, State_hash string
 		downloadurl := device.EdgeConfig.DynamicRoute.SuperNode.EndpointEdgeAPIUrl + "/edge/superparams" ////////////////////////////////////////////////////////////////////////////////////////////////
 		req, err := http.NewRequest("GET", downloadurl, nil)
 		if err != nil {
-			device.log.Errorf(err.Error())
+			device.log.Errorf("%v", err)
 			return err
 		}
 		q := req.URL.Query()
 		q.Add("NodeID", device.ID.ToString())
-		q.Add("PubKey", device.staticIdentity.publicKey.ToString())
+		q.Add("PubKey", device.publicKey.ToString())
 		q.Add("State", State_hash)
 		req.URL.RawQuery = q.Encode()
 		if device.LogLevel.LogControl {
@@ -610,24 +467,24 @@ func (device *Device) process_UpdateSuperParamsMsg(peer *Peer, State_hash string
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			device.log.Errorf(err.Error())
+			device.log.Errorf("%v", err)
 			return err
 		}
 		defer resp.Body.Close()
-		allbytes, err := ioutil.ReadAll(resp.Body)
+		allbytes, err := io.ReadAll(resp.Body)
 		if err != nil {
-			device.log.Errorf(err.Error())
+			device.log.Errorf("%v", err)
 			return err
 		}
 		if resp.StatusCode != 200 {
-			device.log.Errorf("Control: Download SuperParams failed: " + strconv.Itoa(resp.StatusCode) + " " + string(allbytes))
+			device.log.Errorf("Control: Download SuperParams failed: %v", strconv.Itoa(resp.StatusCode)+" "+string(allbytes))
 			return nil
 		}
 		if device.LogLevel.LogControl {
 			fmt.Println("Control: Download SuperParams result :" + string(allbytes))
 		}
 		if err := json.Unmarshal(allbytes, &SuperParams); err != nil {
-			device.log.Errorf("JSON decode error:", err.Error())
+			device.log.Errorf("JSON decode error: %v", err)
 			return err
 		}
 		if SuperParams.PeerAliveTimeout <= 0 {
@@ -668,13 +525,13 @@ func (device *Device) process_ServerUpdateMsg(peer *Peer, content mtypes.ServerU
 
 	switch content.Action {
 	case mtypes.Shutdown:
-		device.log.Errorf("Shutdown: " + content.Params)
+		device.log.Errorf("Shutdown: %v", content.Params)
 		device.closed <- 0
 	case mtypes.ThrowError:
-		device.log.Errorf(strconv.Itoa(int(content.Code)) + ": " + content.Params)
+		device.log.Errorf("%v: %v", content.Code, content.Params)
 		device.closed <- content.Code
 	case mtypes.Panic:
-		device.log.Errorf(strconv.Itoa(int(content.Code)) + ": " + content.Params)
+		device.log.Errorf("%v: %v", content.Code, content.Params)
 		panic(content.ToString())
 	case mtypes.UpdateNhTable:
 		return device.process_UpdateNhTableMsg(peer, content.Params)
@@ -690,31 +547,20 @@ func (device *Device) process_ServerUpdateMsg(peer *Peer, content mtypes.ServerU
 
 func (device *Device) process_RequestPeerMsg(content mtypes.QueryPeerMsg) error { //Send all my peers to all my peers
 	if device.EdgeConfig.DynamicRoute.P2P.UseP2P {
-		device.peers.RLock()
-		for pubkey, peer := range device.peers.keyMap {
-			if peer.ID >= mtypes.NodeID_Special {
-				continue
-			}
-			if peer.endpoint == nil {
-				// I don't have the infomation of this peer, skip
-				continue
-			}
+		for _, peer := range device.edgePeers() {
 			if !peer.IsPeerAlive() {
 				// peer died, skip
 				continue
 			}
-
-			peer.handshake.mutex.RLock()
 			response := mtypes.BoardcastPeerMsg{
 				Request_ID: content.Request_ID,
 				NodeID:     peer.ID,
-				PubKey:     pubkey,
-				ConnURL:    peer.endpoint.DstToString(),
+				PubKey:     peer.PublicKey,
+				ConnURL:    peer.GetEndpointDstStr(),
 			}
-			peer.handshake.mutex.RUnlock()
 			body, err := mtypes.GetByte(response)
 			if err != nil {
-				device.log.Errorf("Error at receivesendproc.go line221: ", err)
+				device.log.Errorf("Failed to encode BoardcastPeerMsg: %v", err)
 				continue
 			}
 			buf := make([]byte, path.EgHeaderLen+len(body))
@@ -722,9 +568,8 @@ func (device *Device) process_RequestPeerMsg(content mtypes.QueryPeerMsg) error 
 			header.SetDst(mtypes.NodeID_Spread)
 			header.SetSrc(device.ID)
 			copy(buf[path.EgHeaderLen:], body)
-			device.SpreadPacket(make(map[mtypes.Vertex]bool), path.BroadcastPeer, device.EdgeConfig.DefaultTTL, buf, MessageTransportOffsetContent)
+			device.SpreadPacket(make(map[mtypes.Vertex]bool), path.BroadcastPeer, device.EdgeConfig.DefaultTTL, buf)
 		}
-		device.peers.RUnlock()
 	}
 	return nil
 }
@@ -733,9 +578,9 @@ func (device *Device) process_BoardcastPeerMsg(peer *Peer, content mtypes.Boardc
 	if device.EdgeConfig.DynamicRoute.P2P.UseP2P {
 		var pk NoisePublicKey
 		if content.Request_ID == uint32(device.ID) {
-			peer.AskedForNeighbor = true
+			peer.AskedForNeighbor.Store(true)
 		}
-		if bytes.Equal(content.PubKey[:], device.staticIdentity.publicKey[:]) {
+		if content.PubKey == device.publicKey {
 			return nil
 		}
 		copy(pk[:], content.PubKey[:])
@@ -774,7 +619,7 @@ func (device *Device) RoutineTryReceivedEndpoint() {
 		NextRun := false
 		<-device.event_tryendpoint
 		for _, thepeer := range device.edgePeers() {
-			if thepeer.LastPacketReceivedAdd1Sec.Load().(*time.Time).Add(mtypes.S2TD(device.EdgeConfig.DynamicRoute.PeerAliveTimeout)).After(time.Now()) {
+			if thepeer.IsPeerAlive() {
 				//Peer alives
 				continue
 			} else {
@@ -782,12 +627,12 @@ func (device *Device) RoutineTryReceivedEndpoint() {
 				if connurl == "" {
 					continue
 				}
-				if thepeer.StaticConn {
+				if thepeer.isStatic() {
 					continue
 				}
-				err := thepeer.SetEndpointFromConnURL(connurl, device.enabledAf, device.EdgeConfig.AfPrefer, thepeer.StaticConn) //trying to bind first url in the list and wait ConnNextTry seconds
+				err := thepeer.SetEndpointFromConnURL(connurl, conn.EnabledAf46, false) //trying to bind first url in the list and wait ConnNextTry seconds
 				if err != nil {
-					device.log.Errorf("Bind " + connurl + " failed!")
+					device.log.Errorf("Bind %v", connurl+" failed!")
 					thepeer.endpoint_trylist.Delete(connurl)
 					continue
 				}
@@ -856,7 +701,7 @@ func (device *Device) RoutineSendPing(startchan chan struct{}) {
 		case <-waitchan:
 		}
 		packet, usage, ttl, _ := device.GeneratePingPacket(device.ID, 0)
-		device.SpreadPacket(make(map[mtypes.Vertex]bool), usage, ttl, packet, MessageTransportOffsetContent)
+		device.SpreadPacket(make(map[mtypes.Vertex]bool), usage, ttl, packet)
 	}
 }
 
@@ -899,7 +744,7 @@ func (device *Device) RoutineRegister(startchan chan struct{}) {
 		header.SetDst(mtypes.NodeID_SuperNode)
 		header.SetSrc(device.ID)
 		copy(buf[path.EgHeaderLen:], body)
-		device.Send2Super(path.Register, 0, buf, MessageTransportOffsetContent)
+		device.Send2Super(path.Register, 0, buf)
 	}
 }
 
@@ -925,17 +770,16 @@ func (device *Device) RoutinePostPeerInfo(startchan <-chan struct{}) {
 			}
 		}
 		// Stat all latency
-		device.peers.RLock()
-		pongs := make([]mtypes.PongMsg, 0, len(device.peers.IDMap))
-		for id, peer := range device.peers.IDMap {
-			device.peers.RUnlock()
+		edgePeers := device.edgePeers()
+		pongs := make([]mtypes.PongMsg, 0, len(edgePeers))
+		for _, peer := range edgePeers {
 			if peer.IsPeerAlive() {
 				pong := mtypes.PongMsg{
 					RequestID:   0,
-					Src_nodeID:  id,
+					Src_nodeID:  peer.ID,
 					Dst_nodeID:  device.ID,
 					Timediff:    peer.SingleWayLatency.GetVal(),
-					TimeToAlive: -time.Since(*peer.LastPacketReceivedAdd1Sec.Load().(*time.Time)).Seconds() + device.EdgeConfig.DynamicRoute.PeerAliveTimeout,
+					TimeToAlive: -time.Since(peer.LastReceived()).Seconds() + device.EdgeConfig.DynamicRoute.PeerAliveTimeout,
 					// Used by the supernode when it has AdditionalCost: -1 for this node
 					AdditionalCost: device.EdgeConfig.DynamicRoute.AdditionalCost,
 				}
@@ -944,25 +788,24 @@ func (device *Device) RoutinePostPeerInfo(startchan <-chan struct{}) {
 					fmt.Printf("Control: Pack %v S:%v D:%v To:Post body\n", pong.ToString(), pong.Src_nodeID.ToString(), pong.Dst_nodeID.ToString())
 				}
 			}
-			device.peers.RLock()
 		}
-		device.peers.RUnlock()
 		// Prepare post paramater and post body
 		LocalV4s := make(map[string]float64)
 		LocalV6s := make(map[string]float64)
 		if !device.EdgeConfig.DynamicRoute.SuperNode.SkipLocalIP {
-			if !device.peers.LocalV4.Equal(net.IP{}) {
+			IP4, IP6 := device.localIPs()
+			if IP4 != nil {
 				LocalV4 := net.UDPAddr{
-					IP:   device.peers.LocalV4,
-					Port: int(device.net.port),
+					IP:   IP4,
+					Port: int(device.bind.Port(false)),
 				}
 
 				LocalV4s[LocalV4.String()] = 100
 			}
-			if !device.peers.LocalV6.Equal(net.IP{}) {
+			if IP6 != nil {
 				LocalV6 := net.UDPAddr{
-					IP:   device.peers.LocalV6,
-					Port: int(device.net.port),
+					IP:   IP6,
+					Port: int(device.bind.Port(true)),
 				}
 				LocalV6s[LocalV6.String()] = 100
 			}
@@ -1003,12 +846,12 @@ func (device *Device) RoutinePostPeerInfo(startchan <-chan struct{}) {
 		downloadurl := device.EdgeConfig.DynamicRoute.SuperNode.EndpointEdgeAPIUrl + "/edge/post/nodeinfo"
 		req, err := http.NewRequest("POST", downloadurl, bytes.NewReader(body))
 		if err != nil {
-			device.log.Errorf(err.Error())
+			device.log.Errorf("%v", err)
 			continue
 		}
 		q := req.URL.Query()
 		q.Add("NodeID", device.ID.ToString())
-		q.Add("PubKey", device.staticIdentity.publicKey.ToString())
+		q.Add("PubKey", device.publicKey.ToString())
 		q.Add("JWTSig", tokenString)
 		req.URL.RawQuery = q.Encode()
 		req.Header.Set("Content-Type", "application/octet-stream")
@@ -1019,10 +862,10 @@ func (device *Device) RoutinePostPeerInfo(startchan <-chan struct{}) {
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			device.log.Errorf("RoutinePostPeerInfo: " + err.Error())
+			device.log.Errorf("RoutinePostPeerInfo: %v", err.Error())
 		} else {
 			if device.LogLevel.LogControl {
-				res, err := ioutil.ReadAll(resp.Body)
+				res, err := io.ReadAll(resp.Body)
 				if err == nil {
 					fmt.Printf("Control: Post result %v\n", string(res))
 				} else {
@@ -1077,20 +920,7 @@ func (device *Device) RoutineResetEndpoint() {
 	timeout := mtypes.S2TD(ResetEndPointInterval)
 	for {
 		for _, peer := range device.allPeers() {
-			if !peer.StaticConn { //Do not reset connecton for dynamic peer
-				continue
-			}
-			if peer.ConnURL == "" {
-				continue
-			}
-			if peer.IsPeerAlive() {
-				continue
-			}
-			err := peer.SetEndpointFromConnURL(peer.ConnURL, peer.ConnAF, device.EdgeConfig.AfPrefer, peer.StaticConn)
-			if err != nil {
-				device.log.Errorf("Failed to bind "+peer.ConnURL, err)
-				continue
-			}
+			peer.resetEndpoints()
 		}
 		time.Sleep(timeout)
 	}
@@ -1102,8 +932,8 @@ func (device *Device) RoutineClearL2FIB() {
 	}
 	timeout := mtypes.S2TD(device.EdgeConfig.L2FIBTimeout)
 	for {
-		device.l2fib.Range(func(k interface{}, v interface{}) bool {
-			val := v.(*IdAndTime)
+		device.l2fib.Range(func(k any, v any) bool {
+			val := v.(IdAndTime)
 			if time.Now().After(val.Time.Add(timeout)) {
 				mac := k.(tap.MacAddress)
 				device.l2fib.Delete(k)

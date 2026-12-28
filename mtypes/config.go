@@ -35,6 +35,7 @@ type EdgeConfig struct {
 	DynamicRoute          DynamicRouteInfo `yaml:"DynamicRoute"`
 	NextHopTable          NextHopTable     `yaml:"NextHopTable"`
 	ResetEndPointInterval float64          `yaml:"ResetEndPointInterval"`
+	Uplinks               UplinkTable      `yaml:"Uplinks,omitempty"`
 	Peers                 []PeerInfo       `yaml:"Peers"`
 }
 
@@ -91,9 +92,11 @@ type PeerInfo struct {
 	NodeID              Vertex `yaml:"NodeID"`
 	PubKey              string `yaml:"PubKey"`
 	PSKey               string `yaml:"PSKey"`
-	EndPoint            string `yaml:"EndPoint"`
+	EndPoint            string `yaml:"EndPoint"` // ISP 1 of the peer, in each address family it resolves to
 	PersistentKeepalive uint32 `yaml:"PersistentKeepalive"`
 	Static              bool   `yaml:"Static"`
+
+	Endpoints EndpointTable `yaml:"Endpoints,omitempty"` // takes precedence over EndPoint
 }
 
 type SuperPeerInfo struct {

@@ -3,11 +3,13 @@ package path
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 
 	"github.com/KusakabeSi/EtherGuard-VPN/mtypes"
 )
 
-const EgHeaderLen = 4
+// The header is part of the encrypted payload: dst (2 bytes), src (2 bytes), type (1 byte), TTL (1 byte).
+const EgHeaderLen = 6
 
 type EgHeader struct {
 	buf []byte
@@ -16,10 +18,7 @@ type EgHeader struct {
 type Usage uint8
 
 const (
-	MessageInitiationType Usage = iota
-	MessageResponseType
-	MessageCookieReplyType
-	MessageTransportType
+	InvalidPacket Usage = iota
 
 	NormalPacket
 
@@ -41,14 +40,6 @@ func (v Usage) IsValid_EgType() bool {
 
 func (v Usage) ToString() string {
 	switch v {
-	case MessageInitiationType:
-		return "MessageInitiationType"
-	case MessageResponseType:
-		return "MessageResponseType"
-	case MessageCookieReplyType:
-		return "MessageCookieReplyType"
-	case MessageTransportType:
-		return "MessageTransportType"
 	case NormalPacket:
 		return "NormalPacket"
 	case Register:
@@ -64,7 +55,7 @@ func (v Usage) ToString() string {
 	case BroadcastPeer:
 		return "BroadcastPeer"
 	default:
-		return "Unknown:" + string(uint8(v))
+		return fmt.Sprintf("Unknown:%d", uint8(v))
 	}
 }
 
@@ -147,4 +138,18 @@ func (e EgHeader) GetSrc() mtypes.Vertex {
 }
 func (e EgHeader) SetSrc(node_ID mtypes.Vertex) {
 	binary.BigEndian.PutUint16(e.buf[2:4], uint16(node_ID))
+}
+
+func (e EgHeader) GetType() Usage {
+	return Usage(e.buf[4])
+}
+func (e EgHeader) SetType(usage Usage) {
+	e.buf[4] = uint8(usage)
+}
+
+func (e EgHeader) GetTTL() uint8 {
+	return e.buf[5]
+}
+func (e EgHeader) SetTTL(ttl uint8) {
+	e.buf[5] = ttl
 }

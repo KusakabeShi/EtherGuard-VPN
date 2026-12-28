@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -33,7 +32,7 @@ func printExampleEdgeConf() {
 	fmt.Print(string(toprint))
 }
 
-func Edge(configPath string, useUAPI bool, printExample bool, bindmode string) (err error) {
+func Edge(configPath string, useUAPI bool, printExample bool) (err error) {
 	if printExample {
 		printExampleEdgeConf()
 		return nil
@@ -121,32 +120,32 @@ func Edge(configPath string, useUAPI bool, printExample bool, bindmode string) (
 	graph.SetNHTable(econfig.NextHopTable)
 
 	EnabledAf := econfig.DisableAf.Disalbed2Enabled()
+	uplinks, err := econfig.GetUplinks()
+	if err != nil {
+		return err
+	}
+	if econfig.DynamicRoute.P2P.UseP2P || econfig.DynamicRoute.SuperNode.UseSuperNode {
+		for _, u := range uplinks {
+			if u.ID.ISP() != 1 {
+				// The other nodes would learn the address, but not the ISP number.
+				return fmt.Errorf("uplink %v: only ISP 1 is supported in super and P2P mode", u.ID)
+			}
+		}
+	}
 
-	the_device := device.NewDevice(thetap, econfig.NodeID, conn.NewDefaultBind(EnabledAf, bindmode, econfig.FwMark), logger, graph, false, configPath, &econfig, nil, nil, Version)
+	the_device := device.NewDevice(thetap, econfig.NodeID, conn.NewMultiBind(uplinks, uint16(econfig.ListenPort)), logger, graph, false, configPath, &econfig, nil, nil, Version)
 	defer the_device.Close()
 	pk, err := device.Str2PriKey(econfig.PrivKey)
 	if err != nil {
 		fmt.Println("Error decode base64 ", err)
 		return err
 	}
-	the_device.SetPrivateKey(pk)
-	the_device.IpcSet("fwmark=" + fmt.Sprint(econfig.FwMark) + "\n")
-	the_device.IpcSet("listen_port=" + strconv.Itoa(econfig.ListenPort) + "\n")
-	the_device.IpcSet("replace_peers=true\n")
+	if err := the_device.SetPrivateKey(pk); err != nil {
+		return err
+	}
 	for _, peerconf := range econfig.Peers {
-		pk, err := device.Str2PubKey(peerconf.PubKey)
-		if err != nil {
-			fmt.Println("Error decode base64 ", err)
-			return err
-		}
-		the_device.NewPeer(pk, peerconf.NodeID, false, peerconf.PersistentKeepalive)
-		if peerconf.EndPoint != "" {
-			peer := the_device.LookupPeer(pk)
-			err = peer.SetEndpointFromConnURL(peerconf.EndPoint, EnabledAf, econfig.AfPrefer, peerconf.Static)
-			if err != nil {
-				logger.Errorf("Failed to set endpoint %v: %w", peerconf.EndPoint, err)
-				return err
-			}
+		if err := addPeer(the_device, peerconf, EnabledAf, logger); err != nil {
+			return fmt.Errorf("peer %v: %w", peerconf.NodeID.ToString(), err)
 		}
 	}
 
@@ -178,7 +177,7 @@ func Edge(configPath string, useUAPI bool, printExample bool, bindmode string) (
 					StaticSuper = false
 				}
 			}
-			err = peer.SetEndpointFromConnURL(econfig.DynamicRoute.SuperNode.EndpointV4, EnabledAf.GetOnly4(), 0, StaticSuper)
+			err = peer.SetEndpointFromConnURL(econfig.DynamicRoute.SuperNode.EndpointV4, EnabledAf.GetOnly4(), StaticSuper)
 			if err != nil {
 				logger.Errorf("Failed to set endpoint for supernode v4 %v: %v", econfig.DynamicRoute.SuperNode.EndpointV4, err)
 				S4 = false
@@ -208,7 +207,7 @@ func Edge(configPath string, useUAPI bool, printExample bool, bindmode string) (
 					StaticSuper = false
 				}
 			}
-			err = peer.SetEndpointFromConnURL(econfig.DynamicRoute.SuperNode.EndpointV6, EnabledAf.GetOnly6(), 0, StaticSuper)
+			err = peer.SetEndpointFromConnURL(econfig.DynamicRoute.SuperNode.EndpointV6, EnabledAf.GetOnly6(), StaticSuper)
 			if err != nil {
 				logger.Errorf("Failed to set endpoint for supernode v6 %v: %v", econfig.DynamicRoute.SuperNode.EndpointV6, err)
 				S6 = false
@@ -290,4 +289,32 @@ func Edge(configPath string, useUAPI bool, printExample bool, bindmode string) (
 	}
 	logger.Verbosef("Shutting down")
 	return
+}
+
+func addPeer(the_device *device.Device, peerconf mtypes.PeerInfo, af conn.EnabledAf, logger *device.Logger) error {
+	pk, err := device.Str2PubKey(peerconf.PubKey)
+	if err != nil {
+		return err
+	}
+	psk, err := device.Str2PSKey(peerconf.PSKey)
+	if err != nil {
+		return err
+	}
+	endpoints, err := peerconf.Endpoints.ByUplink()
+	if err != nil {
+		return err
+	}
+	peer, err := the_device.NewPeer(pk, peerconf.NodeID, false, peerconf.PersistentKeepalive)
+	if err != nil {
+		logger.Errorf("Ignored peer %v: %v", peerconf.NodeID.ToString(), err)
+		return nil
+	}
+	peer.SetPSK(psk)
+	if len(endpoints) > 0 {
+		return peer.SetEndpoints(endpoints, peerconf.Static)
+	}
+	if peerconf.EndPoint != "" {
+		return peer.SetEndpointFromConnURL(peerconf.EndPoint, af, peerconf.Static)
+	}
+	return nil
 }
