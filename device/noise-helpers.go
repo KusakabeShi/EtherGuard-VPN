@@ -95,8 +95,9 @@ func (sk *NoisePrivateKey) PublicKey() (pk NoisePublicKey) {
 }
 
 func (sk *NoisePrivateKey) sharedSecret(pk NoisePublicKey) (ss [NoisePublicKeySize]byte) {
-	apk := (*[NoisePublicKeySize]byte)(&pk)
-	ask := (*[NoisePrivateKeySize]byte)(sk)
-	curve25519.ScalarMult(&ss, ask, apk)
+	// X25519 fails only for low order points. ss stays all-zero then, which callers reject with isZero.
+	if shared, err := curve25519.X25519(sk[:], pk[:]); err == nil {
+		copy(ss[:], shared)
+	}
 	return ss
 }

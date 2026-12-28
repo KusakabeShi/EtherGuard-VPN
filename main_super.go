@@ -6,8 +6,6 @@
 package main
 
 import (
-	"crypto/md5"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -317,8 +315,7 @@ func super_peeradd(peerconf mtypes.SuperPeerInfo) error {
 	}
 
 	SuperParamStr, _ := json.Marshal(SuperParams)
-	md5_hash_raw := md5.Sum(append(SuperParamStr, httpobj.http_HashSalt...))
-	new_hash_str := hex.EncodeToString(md5_hash_raw[:])
+	new_hash_str := stateHash(SuperParamStr)
 
 	PS := PeerState{}
 	PS.NhTableState.Store("")              // string
@@ -419,7 +416,7 @@ func Event_server_event_hendler(graph *path.IG, events *mtypes.SUPER_Events) {
 			httpobj.RLock()
 			if pong_msg.Src_nodeID < mtypes.NodeID_Special && pong_msg.Dst_nodeID < mtypes.NodeID_Special {
 				AdditionalCost_use := httpobj.http_PeerID2Info[pong_msg.Dst_nodeID].AdditionalCost
-				if AdditionalCost_use < 0 {
+				if AdditionalCost_use >= 0 {
 					pong_msg.AdditionalCost = AdditionalCost_use
 				}
 				changed = httpobj.http_graph.UpdateLatencyMulti([]mtypes.PongMsg{pong_msg}, true, true)
@@ -430,8 +427,7 @@ func Event_server_event_hendler(graph *path.IG, events *mtypes.SUPER_Events) {
 			if changed {
 				NhTable := graph.GetNHTable(true)
 				NhTablestr, _ := json.Marshal(NhTable)
-				md5_hash_raw := md5.Sum(append(NhTablestr, httpobj.http_HashSalt...))
-				new_hash_str := hex.EncodeToString(md5_hash_raw[:])
+				new_hash_str := stateHash(NhTablestr)
 				httpobj.http_NhTable_Hash = new_hash_str
 				httpobj.http_NhTableStr = NhTablestr
 				PushNhTable(false)
@@ -451,9 +447,11 @@ func RoutinePushSettings(interval time.Duration) {
 		} else {
 			force = false
 		}
+		httpobj.RLock()
 		PushNhTable(force)
 		PushPeerinfo(false)
 		PushServerParams(false)
+		httpobj.RUnlock()
 		time.Sleep(mtypes.S2TD(1))
 	}
 }

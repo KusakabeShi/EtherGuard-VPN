@@ -6,7 +6,7 @@
 package main
 
 import (
-	"crypto/md5"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -91,6 +91,15 @@ type PeerState struct {
 	JETSecret             atomic.Value // mtypes.JWTSecret
 	httpPostCount         atomic.Value // uint64
 	LastSeen              atomic.Value // time.Time
+}
+
+// stateHash returns the salted hash which identifies a state pushed to the edges.
+// Edges treat it as an opaque string, so the algorithm isn't part of the protocol.
+func stateHash(state []byte) string {
+	h := sha256.New()
+	h.Write(state)
+	h.Write(httpobj.http_HashSalt)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func extractParamsStr(params url.Values, key string, w http.ResponseWriter) (string, error) {
@@ -200,9 +209,7 @@ func get_api_peers(old_State_hash string) (api_peerinfo mtypes.API_Peers, StateH
 		}
 	}
 	api_peerinfo_str_byte, _ := json.Marshal(&api_peerinfo)
-	hash_raw := md5.Sum(append(api_peerinfo_str_byte, httpobj.http_HashSalt...))
-	hash_str := hex.EncodeToString(hash_raw[:])
-	StateHash = hash_str
+	StateHash = stateHash(api_peerinfo_str_byte)
 	if old_State_hash != StateHash {
 		changed = true
 	}
@@ -328,8 +335,10 @@ func edge_get_peerinfo(w http.ResponseWriter, r *http.Request) {
 			peerinfo.PSKey = ""
 		}
 		if httpobj.http_PeerID2Info[NodeID].SkipLocalIP { // Clear all local IP
-			peerinfo.Connurl.LocalV4 = make(map[string]float64)
-			peerinfo.Connurl.LocalV6 = make(map[string]float64)
+			connurl := *peerinfo.Connurl // Connurl is shared with other nodes, don't modify it in place
+			connurl.LocalV4 = make(map[string]float64)
+			connurl.LocalV6 = make(map[string]float64)
+			peerinfo.Connurl = &connurl
 		}
 		http_PeerInfo_2peer[PeerPubKey] = peerinfo
 	}
@@ -515,8 +524,7 @@ func edge_post_nodeinfo(w http.ResponseWriter, r *http.Request) {
 	if changed {
 		NhTable := httpobj.http_graph.GetNHTable(true)
 		NhTablestr, _ := json.Marshal(NhTable)
-		md5_hash_raw := md5.Sum(append(NhTablestr, httpobj.http_HashSalt...))
-		new_hash_str := hex.EncodeToString(md5_hash_raw[:])
+		new_hash_str := stateHash(NhTablestr)
 		httpobj.http_NhTable_Hash = new_hash_str
 		httpobj.http_NhTableStr = NhTablestr
 		PushNhTable(false)
@@ -773,8 +781,7 @@ func manage_peerupdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	SuperParamStr, _ := json.Marshal(SuperParams)
-	md5_hash_raw := md5.Sum(append(SuperParamStr, httpobj.http_HashSalt...))
-	new_hash_str := hex.EncodeToString(md5_hash_raw[:])
+	new_hash_str := stateHash(SuperParamStr)
 	httpobj.http_PeerState[PubKey].SuperParamState.Store(new_hash_str)
 
 	var peers_new []mtypes.SuperPeerInfo
@@ -881,8 +888,7 @@ func manage_superupdate(w http.ResponseWriter, r *http.Request) {
 		SuperParams.AdditionalCost = peerinfo.AdditionalCost
 		PubKey := peerinfo.PubKey
 		SuperParamStr, _ := json.Marshal(SuperParams)
-		md5_hash_raw := md5.Sum(append(SuperParamStr, httpobj.http_HashSalt...))
-		new_hash_str := hex.EncodeToString(md5_hash_raw[:])
+		new_hash_str := stateHash(SuperParamStr)
 		httpobj.http_PeerState[PubKey].SuperParamState.Store(new_hash_str)
 	}
 
