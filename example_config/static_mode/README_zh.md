@@ -139,6 +139,7 @@ DefaultTTL           | TTL，etherguard層使用，和乙太層不共通
 L2FIBTimeout         | MacAddr-> NodeID 查找表的 timeout(秒) ，類似ARP table
 PrivKey              | 私鑰，和wireguard規格一樣
 ListenPort           | 監聽的udp埠
+[Uplinks](#Uplinks)  | 選填。本節點有多個 ISP 時使用
 [LogLevel](#LogLevel)| 紀錄log
 [DynamicRoute](../super_mode/README_zh.md#DynamicRoute)      | 動態路由相關設定<br>StaticMode用不到
 NextHopTable          | 轉發表， 下一跳 = `NhTable[起點][終點]`<br>SuperMode以及P2PMode用不到
@@ -155,7 +156,7 @@ MacAddrPrefix  | MAC地址前綴。真正的 MAC 地址=[前綴]:[NodeID]
 IPv4CIDR       | 啟動以後，調用ip命令，幫tap接口加個ip。僅限tap有效
 IPv4CIDR       | 啟動以後，調用ip命令，幫tap接口加個ip。僅限tap有效
 IPv6LLPrefix   | 啟動以後，調用ip命令，幫tap接口加個ip。僅限tap有效
-MTU            | 裝置MTU，僅限`tap` , `vpp` 模式有效
+MTU            | 裝置MTU，僅限`tap` , `vpp` 模式有效。預設 1384，在 PPPoE + IPv6 底下也不會分片。所有節點要一樣
 RecvAddr       | listen地址，收到的東西丟去 VPN 網路。僅限`*sock`生效
 SendAddr       | 連線地址，VPN網路收到的東西丟去這個地址。僅限`*sock`生效
 [L2HeaderMode](#L2HeaderMode)   | 僅限 `stdio` 生效。debug用途，有三種模式
@@ -192,22 +193,83 @@ LogNTP      | NTP 同步時鐘相關的log
 --------------------|:-----
 NodeID              | 對方的節點ID
 PubKey              | 對方的公鑰
-PSKey               | 對方的預共享金鑰
-EndPoint            | 對方的連線地址。如果漫遊，而且`Static=false`會覆寫設定檔
+PSKey               | 預共享金鑰，兩邊要一樣
+EndPoint            | 對方的連線地址。如果漫遊，而且`Static=false`會覆寫設定檔<br>代表對方的 ISP 1，域名同時有 IPv4 和 IPv6 時兩個都用
+[Endpoints](#Uplinks) | 對方每個 ISP 的連線地址，會取代`EndPoint`
 PersistentKeepalive | wireguard的PersistentKeepalive參數
-Static              | 關閉漫遊功能，每隔`ResetConnInterval`秒，重置回初始ip
+Static              | 不把漫遊後的地址寫回設定檔。斷線時每隔`ResetEndPointInterval`秒重新解析一次地址
+
+<a name="Uplinks"></a>
+#### 多個 ISP
+
+一個節點可以同時使用多個 ISP。IPv4 和 IPv6 各自編號，範圍是 1 到 127。同一家 ISP 的 IPv4 和 IPv6 請用同一個號碼。
+
+```yaml
+ListenPort: 3001
+Uplinks:
+  v4:
+    1: {Interface: ppp0}
+    2: {Interface: ppp1}
+  v6:
+    1: {Interface: ppp0}
+Peers:
+- NodeID: 2
+  PubKey: 8RSl6sMj1jjkHt/OO+hOKpaxvo1ISaqc6eMXx7jheRY=
+  Endpoints:
+    v4:
+      1: isp1.node2.example.com:3001
+      2: isp2.node2.example.com:3001
+    v6:
+      1: isp1.node2.example.com:3001
+```
+
+Uplinks   | Description
+----------|:-----
+Interface | 只從這個接口收發。適合浮動ip，接口消失再出現也沒關係。macOS 和 BSD 不支援
+Bind      | 本地地址。需要搭配 policy routing (`ip rule add from <地址> ...`) 才會從正確的 ISP 出去
+FwMark    | 搭配 policy routing (`ip rule add fwmark <mark> ...`) 使用，僅限 Linux
+Port      | 預設是`ListenPort`
+
+共用同一個 port 時，要嘛每個 uplink 都有自己的`Interface`，要嘛都有自己的`Bind`，否則請用不同的 port。沒寫`Uplinks`的話，IPv4 和 IPv6 各有一個 ISP 1。
+
+同一個地址族之內，本節點的每個 uplink 都會和對方的每個 uplink 建立鏈路。上面的例子有 2x2 條 IPv4 和 1 條 IPv6，每條各自握手。對網路的其他部分來說，它們就是一條連線。
+
+* 鏈路靠 ISP 編號辨識，不靠地址。`Endpoints`只是初始地址，對方換地址之後會自動跟上。只要有一邊的地址是公開的，另一邊可以不寫`Endpoints`
+* 一次只有一邊換地址時不會斷線。兩邊同時換的話，`Static: true`加上域名，會在`ResetEndPointInterval`之後重新連上
+* `wg`會把每條鏈路顯示成一個 peer，公鑰都一樣
+* Super mode 和 P2P mode 會自動得知其他節點每個 ISP 的地址
+
+##### 選擇鏈路
+
+兩個節點之間有多條鏈路時，會持續測量每一條的單向延遲和丟包率。兩個方向各自選擇，所以去程和回程可以走不同的 ISP。
+
+```yaml
+LinkSelect:
+  Mode: auto
+```
+
+LinkSelect          | Description
+--------------------|:-----
+Mode                | `auto`：只用最好的一條鏈路，預設值<br>`redundant`：每個封包同時從兩條鏈路送出，先到的採用。優先選兩邊 ISP 都不同的兩條。流量加倍，但其中一條斷線或丟包時沒有感覺
+ProbeInterval       | 測量間格(秒)，預設 1。沒有流量時改為 5 倍。連續 3 次沒回應就視為斷線，約 4 秒會換到別條
+Tolerance           | 別條鏈路至少要好這麼多才切換(ms)，預設 5
+LossPenalty         | 每 1% 丟包率相當於多少延遲(ms)，預設 10
+HoldTime            | 別條鏈路要持續比較好這麼久才切換(秒)，預設 10。最近斷線過的鏈路，每斷一次就加倍，最多 10 分鐘
+DampingFilterRadius | 延遲取最近`2n+1`次測量的中位數，預設 4
+
+`Peers`裡面可以用`LinkMode: redundant`單獨指定某個節點。這只影響本節點送出的方向，對方不需要相同的設定。
 
 #### Run example config
 
 在**不同terminal**分別執行以下命令
 
 ```
-./etherguard-go -config example_config/super_mode/EgNet_edge1.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge2.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge3.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge4.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge5.yaml -mode edge
-./etherguard-go -config example_config/super_mode/EgNet_edge6.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge1.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge2.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge3.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge4.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge5.yaml -mode edge
+./etherguard-go -config example_config/static_mode/EgNet_edge6.yaml -mode edge
 ```
 
 因為本範例配置是stdio的kbdbg模式，stdin會讀入VPN網路  

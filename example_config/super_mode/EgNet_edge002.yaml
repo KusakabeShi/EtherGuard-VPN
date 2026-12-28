@@ -7,7 +7,7 @@ Interface:
   IPv4CIDR: 192.168.76.0/24
   IPv6CIDR: fd95:71cb:a3df:e586::/64
   IPv6LLPrefix: fe80::a3df:0/112
-  MTU: 1404
+  MTU: 1384
   RecvAddr: 127.0.0.1:4001
   SendAddr: 127.0.0.1:5001
   L2HeaderMode: kbdbg
@@ -35,32 +35,27 @@ LogLevel:
 DynamicRoute:
   SendPingInterval: 16
   PeerAliveTimeout: 70
-  TimeoutCheckInterval: 20
   ConnNextTry: 5
-  DupCheckTimeout: 40
   AdditionalCost: 10
   DampingFilterRadius: 4
   SaveNewPeers: true
   SuperNode:
     UseSuperNode: true
-    PSKey: Wmhz6SvUNBGczD0iJjHn7gUGy15ahjQsr4lKJAqDE3A=
-    EndpointV4: 127.0.0.1:3456
-    PubKeyV4: j6+qNLYwGLILh4VKXc2fGeQy828RnRasA6zKHk3T/kw=
-    EndpointV6: ""
-    PubKeyV6: SdrhLctYIQ7lEurGNn0ZjM8ezkPaKPCI+nAbrnwvUDA=
-    EndpointEdgeAPIUrl: http://127.0.0.1:3456/eg_net/eg_api
+    Supernodes:
+    - PubKey: j6+qNLYwGLILh4VKXc2fGeQy828RnRasA6zKHk3T/kw=
+      PSKey: Wmhz6SvUNBGczD0iJjHn7gUGy15ahjQsr4lKJAqDE3A=
+      EndPoint: 127.0.0.1:3456
     SkipLocalIP: false
     AdditionalLocalIP: []
     SuperNodeInfoTimeout: 50
   P2P:
     UseP2P: false
-    SendPeerInterval: 20
+    TrustMode: any_joined
     GraphRecalculateSetting:
       StaticMode: false
       ManualLatency: {}
       JitterTolerance: 50
       JitterToleranceMultiplier: 1.1
-      TimeoutCheckInterval: 5
       RecalculateCoolDown: 5
   NTPConfig:
     UseNTP: true

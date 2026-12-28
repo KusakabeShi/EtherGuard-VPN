@@ -3,11 +3,13 @@ package path
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 
 	"github.com/KusakabeSi/EtherGuard-VPN/mtypes"
 )
 
-const EgHeaderLen = 4
+// The header is part of the encrypted payload: dst (2 bytes), src (2 bytes), type (1 byte), TTL (1 byte).
+const EgHeaderLen = 6
 
 type EgHeader struct {
 	buf []byte
@@ -15,25 +17,22 @@ type EgHeader struct {
 
 type Usage uint8
 
+// SequenceFlag is set in the type of a packet which has a sequence number after the header, because it
+// was sent on several links.
+const SequenceFlag = 0x80
+
 const (
-	MessageInitiationType Usage = iota
-	MessageResponseType
-	MessageCookieReplyType
-	MessageTransportType
+	InvalidPacket Usage = iota
 
 	NormalPacket
 
-	Register     //Send to server
-	ServerUpdate //Comes from server
-
-	PingPacket //Comes from other peer
-	PongPacket //Send to everyone, include server
-	QueryPeer
-	BroadcastPeer
+	LinkState // between edges, never forwarded
+	LinkProbe // quality of a link, never forwarded
+	Control   // between an edge and a supernode, never forwarded
 )
 
 func (v Usage) IsValid_EgType() bool {
-	if v >= NormalPacket && v <= BroadcastPeer {
+	if v >= NormalPacket && v <= Control {
 		return true
 	}
 	return false
@@ -41,30 +40,16 @@ func (v Usage) IsValid_EgType() bool {
 
 func (v Usage) ToString() string {
 	switch v {
-	case MessageInitiationType:
-		return "MessageInitiationType"
-	case MessageResponseType:
-		return "MessageResponseType"
-	case MessageCookieReplyType:
-		return "MessageCookieReplyType"
-	case MessageTransportType:
-		return "MessageTransportType"
 	case NormalPacket:
 		return "NormalPacket"
-	case Register:
-		return "Register"
-	case ServerUpdate:
-		return "ServerUpdate"
-	case PingPacket:
-		return "PingPacket"
-	case PongPacket:
-		return "PongPacket"
-	case QueryPeer:
-		return "QueryPeer"
-	case BroadcastPeer:
-		return "BroadcastPeer"
+	case LinkState:
+		return "LinkState"
+	case LinkProbe:
+		return "LinkProbe"
+	case Control:
+		return "Control"
 	default:
-		return "Unknown:" + string(uint8(v))
+		return fmt.Sprintf("Unknown:%d", uint8(v))
 	}
 }
 
@@ -72,61 +57,7 @@ func (v Usage) IsNormal() bool {
 	return v == NormalPacket
 }
 
-func (v Usage) IsControl() bool {
-	switch v {
-	case Register:
-		return true
-	case ServerUpdate:
-		return true
-	case PingPacket:
-		return true
-	case PongPacket:
-		return true
-	case QueryPeer:
-		return true
-	case BroadcastPeer:
-		return true
-	default:
-		return false
-	}
-}
-
-func (v Usage) IsControl_Super2Edge() bool {
-	switch v {
-	case ServerUpdate:
-		return true
-	default:
-		return false
-	}
-}
-
-func (v Usage) IsControl_Edge2Super() bool {
-	switch v {
-	case Register:
-		return true
-	case PongPacket:
-		return true
-	default:
-		return false
-	}
-}
-
-func (v Usage) IsControl_Edge2Edge() bool {
-	switch v {
-	case PingPacket:
-		return true
-	case PongPacket:
-		return true
-	case QueryPeer:
-		return true
-	case BroadcastPeer:
-		return true
-	default:
-		return false
-	}
-}
-
-func NewEgHeader(pac []byte, mtu uint16) (e EgHeader, err error) {
+func NewEgHeader(pac []byte) (e EgHeader, err error) {
 	if len(pac) != EgHeaderLen {
 		err = errors.New("invalid packet size")
 		return
@@ -147,4 +78,18 @@ func (e EgHeader) GetSrc() mtypes.Vertex {
 }
 func (e EgHeader) SetSrc(node_ID mtypes.Vertex) {
 	binary.BigEndian.PutUint16(e.buf[2:4], uint16(node_ID))
+}
+
+func (e EgHeader) GetType() Usage {
+	return Usage(e.buf[4])
+}
+func (e EgHeader) SetType(usage Usage) {
+	e.buf[4] = uint8(usage)
+}
+
+func (e EgHeader) GetTTL() uint8 {
+	return e.buf[5]
+}
+func (e EgHeader) SetTTL(ttl uint8) {
+	e.buf[5] = ttl
 }

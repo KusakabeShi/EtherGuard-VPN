@@ -6,7 +6,6 @@
 package gencfg
 
 import (
-	"bufio"
 	"fmt"
 	"math"
 	"os"
@@ -20,30 +19,6 @@ import (
 	"github.com/KusakabeSi/EtherGuard-VPN/tap"
 	yaml "gopkg.in/yaml.v2"
 )
-
-var gencfg_reader *bufio.Reader
-
-func readFLn(promptF string, checkFn func(string) error, defaultAns func() string, args ...interface{}) string {
-	defaultans := defaultAns()
-	if defaultans != "" {
-		fmt.Printf(promptF+" ("+defaultans+") :", args...)
-	} else {
-		fmt.Printf(promptF+" :", args...)
-	}
-	text, err := gencfg_reader.ReadString('\n')
-	if err != nil {
-		panic(err)
-	}
-	text = strings.Replace(text, "\n", "", -1)
-	if text == "" {
-		text = defaultans
-	}
-	if err := checkFn(text); err != nil {
-		fmt.Println(err)
-		return readFLn(promptF, checkFn, defaultAns, args...)
-	}
-	return text
-}
 
 func ParseIDs(s string) ([]int, int, int, error) {
 	ret := make([]int, 0)
@@ -154,8 +129,6 @@ func GenSuperCfg(SMCinfigPath string, printExample bool) (err error) {
 		}
 	}
 
-	sconfig, _ := GetExampleSuperConf(SMCfg.SuperConfigTemplate, false)
-
 	if len(SMCfg.NetworkName) > 10 {
 		return fmt.Errorf("Name too long")
 	}
@@ -166,39 +139,31 @@ func GenSuperCfg(SMCinfigPath string, printExample bool) (err error) {
 		}
 	}
 
-	ListenPort := fmt.Sprintf("%v", SMCfg.Supernode.ListenPort)
-
-	API_Prefix := SMCfg.Supernode.EdgeAPI_Prefix
-	EndpointV4 := SMCfg.Supernode.EndpointV4
-	if EndpointV4 != "" {
-		_, _, err = conn.LookupIP(EndpointV4+":"+ListenPort, conn.EnabledAf4, 0)
-		if err != nil {
-			return err
+	supers := append([]SMSuper{SMCfg.Supernode}, SMCfg.MoreSupernodes...)
+	sconfigs := make([]mtypes.SuperConfig, len(supers))
+	infos := make([]mtypes.SupernodeInfo, len(supers))
+	for i, super := range supers {
+		if infos[i], err = super.info(); err != nil {
+			return fmt.Errorf("super node %d: %w", i+1, err)
 		}
-
+		sconfig, _ := GetExampleSuperConf(SMCfg.SuperConfigTemplate, false)
+		priv, pub := device.RandomKeyPair()
+		infos[i].PubKey = pub.ToString()
+		sconfig.PrivKey = priv.ToString()
+		sconfig.NodeName = SMCfg.NetworkName + "SN" + superSuffix(i)
+		sconfig.API_Prefix = super.API_Prefix
+		sconfig.ListenPort = super.ListenPort
+		sconfig.ListenPort_ManageAPI = strconv.Itoa(super.ListenPort)
+		sconfig.EdgeTemplate = SMCfg.EdgeConfigTemplate
+		sconfig.Peers = nil
+		sconfigs[i] = sconfig
 	}
-
-	EndpointV6 := SMCfg.Supernode.EndpointV6
-	if EndpointV6 != "" {
-		if strings.Contains(EndpointV6, ":") && (EndpointV6[0] != '[' || EndpointV6[len(EndpointV6)-1] != ']') {
-			return fmt.Errorf("Invalid IPv6 format, please use [%v] instead", EndpointV6)
+	if len(supers) > 1 { // all have to give the same keys to the edges
+		secret := device.RandomPSK().ToString()
+		for i := range sconfigs {
+			sconfigs[i].PSKSecret = secret
 		}
-		_, _, err = conn.LookupIP(EndpointV6+":"+ListenPort, conn.EnabledAf6, 0)
-		if err != nil {
-			return
-		}
-	} else if EndpointV4 == "" {
-		return fmt.Errorf("Muse provide at lease v4 v6 address")
 	}
-
-	EndpointEdgeAPIUrl := SMCfg.Supernode.Endpoint_EdgeAPI
-
-	sconfig.NodeName = SMCfg.NetworkName + "SN"
-	sconfig.API_Prefix = API_Prefix
-	sconfig.ListenPort, _ = strconv.Atoi(ListenPort)
-	sconfig.ListenPort_EdgeAPI = ListenPort
-	sconfig.ListenPort_ManageAPI = ListenPort
-	sconfig.EdgeTemplate = SMCfg.EdgeConfigTemplate
 
 	NodeIDs, _, ModeIDmax, err := ParseIDs(SMCfg.EdgeNode.NodeIDs)
 	if err != nil {
@@ -242,58 +207,85 @@ func GenSuperCfg(SMCinfigPath string, printExample bool) (err error) {
 		}
 	}
 
-	SuperPeerInfo := make([]mtypes.SuperPeerInfo, 0, ModeIDmax)
-	PrivKeyS4, PubKeyS4 := device.RandomKeyPair()
-	PrivKeyS6, PubKeyS6 := device.RandomKeyPair()
-	sconfig.PrivKeyV4 = PrivKeyS4.ToString()
-	sconfig.PrivKeyV6 = PrivKeyS6.ToString()
-	allec := make(map[mtypes.Vertex]mtypes.EdgeConfig)
-	peerceconf, _ := GetExampleEdgeConf(sconfig.EdgeTemplate, false)
+	econfig, _ := GetExampleEdgeConf(SMCfg.EdgeConfigTemplate, false)
 	for _, ii := range NodeIDs {
 		i := mtypes.Vertex(ii)
-		PSKeyE := device.RandomPSK()
 		PrivKeyE, PubKeyE := device.RandomKeyPair()
 		idstr := fmt.Sprintf("%0"+strconv.Itoa(len(strconv.Itoa(ModeIDmax)))+"d", i)
 
-		allec[i] = peerceconf
-		if EndpointV4 != "" {
-			peerceconf.DynamicRoute.SuperNode.EndpointV4 = EndpointV4 + ":" + ListenPort
-		}
-		if EndpointV6 != "" {
-			peerceconf.DynamicRoute.SuperNode.EndpointV6 = EndpointV6 + ":" + ListenPort
-		}
-		peerceconf.DynamicRoute.SuperNode.EndpointEdgeAPIUrl = EndpointEdgeAPIUrl
-		peerceconf.NodeName = SMCfg.NetworkName
-		peerceconf.Interface.Name = SMCfg.NetworkName
+		econfig.NodeName = SMCfg.NetworkName
+		econfig.Interface.Name = SMCfg.NetworkName
 		if SMCfg.NetworkIFNameID {
-			peerceconf.NodeName += idstr
-			peerceconf.Interface.Name += idstr
+			econfig.NodeName += idstr
+			econfig.Interface.Name += idstr
 		}
-		peerceconf.Interface.MacAddrPrefix = MacPrefix
-		peerceconf.Interface.IPv4CIDR = IPv4Block
-		peerceconf.Interface.IPv6CIDR = IPv6Block
-		peerceconf.Interface.IPv6LLPrefix = IPv6LLBlock
+		econfig.Interface.MacAddrPrefix = MacPrefix
+		econfig.Interface.IPv4CIDR = IPv4Block
+		econfig.Interface.IPv6CIDR = IPv6Block
+		econfig.Interface.IPv6LLPrefix = IPv6LLBlock
 
-		peerceconf.NodeID = i
-		peerceconf.DynamicRoute.SuperNode.PubKeyV4 = PubKeyS4.ToString()
-		peerceconf.DynamicRoute.SuperNode.PubKeyV6 = PubKeyS6.ToString()
-		peerceconf.DynamicRoute.SuperNode.PSKey = PSKeyE.ToString()
-		peerceconf.PrivKey = PrivKeyE.ToString()
-
-		SuperPeerInfo = append(SuperPeerInfo, mtypes.SuperPeerInfo{
-			NodeID:         i,
-			Name:           SMCfg.NetworkName + idstr,
-			PubKey:         PubKeyE.ToString(),
-			PSKey:          PSKeyE.ToString(),
-			AdditionalCost: peerceconf.DynamicRoute.AdditionalCost,
-			SkipLocalIP:    peerceconf.DynamicRoute.SuperNode.SkipLocalIP,
-		})
-		mtypesBytes, _ := yaml.Marshal(peerceconf)
+		econfig.NodeID = i
+		econfig.PrivKey = PrivKeyE.ToString()
+		econfig.DynamicRoute.SuperNode.UseSuperNode = true
+		econfig.DynamicRoute.SuperNode.Supernodes = nil
+		for n, info := range infos {
+			info.PSKey = device.RandomPSK().ToString()
+			econfig.DynamicRoute.SuperNode.Supernodes = append(econfig.DynamicRoute.SuperNode.Supernodes, info)
+			sconfigs[n].Peers = append(sconfigs[n].Peers, mtypes.SuperPeerInfo{
+				NodeID:         i,
+				Name:           SMCfg.NetworkName + idstr,
+				PubKey:         PubKeyE.ToString(),
+				PSKey:          info.PSKey,
+				AdditionalCost: econfig.DynamicRoute.AdditionalCost,
+				SkipLocalIP:    econfig.DynamicRoute.SuperNode.SkipLocalIP,
+			})
+		}
+		mtypesBytes, _ := yaml.Marshal(econfig)
 		fileWriter.WriteFile(filepath.Join(SMCfg.ConfigOutputDir, SMCfg.NetworkName+"_edge"+idstr+".yaml"), mtypesBytes, 0o600)
 	}
-	sconfig.Peers = SuperPeerInfo
-	mtypesBytes, _ := yaml.Marshal(sconfig)
-	fileWriter.WriteFile(filepath.Join(SMCfg.ConfigOutputDir, SMCfg.NetworkName+"_super.yaml"), mtypesBytes, 0o600)
-	err = fileWriter.Commit()
-	return err
+	for i, sconfig := range sconfigs {
+		mtypesBytes, _ := yaml.Marshal(sconfig)
+		fileWriter.WriteFile(filepath.Join(SMCfg.ConfigOutputDir, SMCfg.NetworkName+"_super"+superSuffix(i)+".yaml"), mtypesBytes, 0o600)
+	}
+	return fileWriter.Commit()
+}
+
+// superSuffix returns the number of a supernode, except for the first one.
+func superSuffix(i int) string {
+	if i == 0 {
+		return ""
+	}
+	return strconv.Itoa(i + 1)
+}
+
+// info checks the endpoints and returns them in the format of the config.
+func (s *SMSuper) info() (info mtypes.SupernodeInfo, err error) {
+	port := strconv.Itoa(s.ListenPort)
+	if s.EndpointV4 == "" && s.EndpointV6 == "" {
+		return info, fmt.Errorf("must provide at least one of the IPv4 and IPv6 endpoints")
+	}
+	if s.EndpointV4 != "" {
+		if _, _, err = conn.LookupIP(s.EndpointV4+":"+port, conn.EnabledAf4, 0); err != nil {
+			return
+		}
+	}
+	if s.EndpointV6 != "" {
+		if strings.Contains(s.EndpointV6, ":") && (s.EndpointV6[0] != '[' || s.EndpointV6[len(s.EndpointV6)-1] != ']') {
+			return info, fmt.Errorf("Invalid IPv6 format, please use [%v] instead", s.EndpointV6)
+		}
+		if _, _, err = conn.LookupIP(s.EndpointV6+":"+port, conn.EnabledAf6, 0); err != nil {
+			return
+		}
+	}
+	if s.EndpointV4 == s.EndpointV6 { // a domain name with both
+		info.EndPoint = s.EndpointV4 + ":" + port
+		return
+	}
+	if s.EndpointV4 != "" {
+		info.Endpoints.Set(conn.NewUplinkID(false, 1), s.EndpointV4+":"+port)
+	}
+	if s.EndpointV6 != "" {
+		info.Endpoints.Set(conn.NewUplinkID(true, 1), s.EndpointV6+":"+port)
+	}
+	return
 }

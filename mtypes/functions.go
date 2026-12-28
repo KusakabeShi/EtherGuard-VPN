@@ -1,13 +1,11 @@
 package mtypes
 
 import (
-	"bytes"
-	"compress/gzip"
 	"crypto/rand"
-	"fmt"
 	"io/ioutil"
 	nonSecureRand "math/rand"
 	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v2"
@@ -60,31 +58,6 @@ func RandomBytes(length int, defaults []byte) (ret []byte) {
 	return
 }
 
-func ByteSlice2Byte32(bytes []byte) (ret [32]byte) {
-	if len(bytes) != 32 {
-		fmt.Println("Not a 32 len byte")
-	}
-	copy(ret[:], bytes)
-	return
-}
-
-func Gzip(bytesIn []byte) (ret []byte) {
-	var b bytes.Buffer
-	w := gzip.NewWriter(&b)
-	w.Write([]byte(bytesIn))
-	w.Close()
-	return b.Bytes()
-}
-
-func GUzip(bytesIn []byte) (ret []byte, err error) {
-	b := bytes.NewReader(bytesIn)
-	r, err := gzip.NewReader(b)
-	if err != nil {
-		return
-	}
-	return ioutil.ReadAll(r)
-}
-
 func ReadYaml(filePath string, out interface{}) (err error) {
 	yamlFile, err := ioutil.ReadFile(filePath)
 	if err != nil {
@@ -94,9 +67,20 @@ func ReadYaml(filePath string, out interface{}) (err error) {
 	return
 }
 
-func AbsInt(a int) int {
-	if a < 0 {
-		a *= -1
+// ParseVersion returns the major and minor version of a string like "v0.4.1-3-gabcdef". Nodes with the
+// same major and minor version are compatible. The rest only counts bug fixes.
+func ParseVersion(s string) (v [2]uint8, ok bool) {
+	parts := strings.SplitN(strings.TrimPrefix(s, "v"), ".", 3)
+	if len(parts) < 2 {
+		return
 	}
-	return a
+	parts[1], _, _ = strings.Cut(parts[1], "-")
+	for i := range v {
+		n, err := strconv.ParseUint(parts[i], 10, 8)
+		if err != nil {
+			return [2]uint8{}, false
+		}
+		v[i] = uint8(n)
+	}
+	return v, true
 }

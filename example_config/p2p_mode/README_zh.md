@@ -2,13 +2,12 @@
 [English](README.md) | [中文](#)
 
 ## P2P Mode
-此模式是受到[tinc](https://github.com/gsliepen/tinc)的啟發，只有EdgeNode，EdgeNode會彼交換資訊  
-EdgeNodes會嘗試互相連線，並且通報其他EdgeNoses連線成功與否  
-每個Edge各自執行[Floyd-Warshall演算法](https://zh.wikipedia.org/zh-tw/Floyd-Warshall算法)，若不能直達則使用最短路徑  
-**此模式尚未經過長時間測試，尚不建議生產環境使用**
+此模式是受到[tinc](https://github.com/gsliepen/tinc)的啟發，只有EdgeNode，沒有SuperNode  
+每個節點只需要認識網路中任何一個節點，就會自動找到其他節點並嘗試直連  
+路由的運作方式類似 [OSPF](https://zh.wikipedia.org/zh-tw/开放式最短路径优先)：每個節點都有同一份連線狀態資料庫，各自計算出相同的轉發表
 
 ## Quick Start
-首先，按照需求修改`gensp2p.yaml`
+首先，按照需求修改`genp2p.yaml`
 
 ```yaml
 Config output dir: /tmp/eg_gen_p2p       # 設定檔輸出位置
@@ -40,7 +39,7 @@ Edge Nodes:                             # 所有的節點相關設定
 ./etherguard-go -mode gencfg -cfgmode p2p -config example_config/p2p_mode/genp2p.yaml
 ```
 
-把這些設定檔不捨去對應節點，然後再執行  
+把這些設定檔部署去對應節點，然後再執行  
 ```
 ./etherguard-go -config [設定檔位置] -mode edge
 ```
@@ -51,61 +50,71 @@ Edge Nodes:                             # 所有的節點相關設定
 ## Documentation
 
 P2P Mode的[範例配置檔](./)的說明文件
-在了解Super Mode的運作之前，建議您先閱讀[Super Mode的運作](../super_mode/README_zh.md)方法，再閱讀本篇會比較好
 
-### ControlMsg
+### 運作方式
 
-P2P模式又引入一種新的 `終點ID` 叫做 `ControlMsg`  
-和 Static 模式下的Boardcast非常相似。只不過 `Boardcast` 會盡量避免重複發送  
-`ControlMsg` 才不管，只要收到一律轉發給剩餘的全部節點  
-你可以當成廣播有2種，一種是**普通廣播**，會查看轉發表，不會重複發送  
-另一種是**flood廣播**，不查看轉發表，盡量發給全部的節點
+所有訊息都是`LinkState`控制封包，只在直連的鄰居之間傳送，不會被轉發
 
-所以P2P模式的 `ControlMsg` 會額外引入一個**Dup檢查**。  
-所有進來的 `ControlMsg` 都會算一遍CRC32，並儲存在一個有timeout的dictionary裡面  
-只要有一模一樣CRC32就會被丟棄。計算時只考慮封包內容，不考慮src/dst/TTL之類的標頭  
-所以一樣的內容收2遍，第二個一定會被丟棄
+1. **Hello**：每隔`SendPingInterval`向鄰居發送一次，對方立刻回覆。用來測量兩個方向的延遲，以及確認鄰居還活著。超過`PeerAliveTimeout`沒回覆，就視為斷線
+2. **連線狀態**：每個節點發布自己的鄰居、延遲，以及鄰居的公鑰和Endpoint。內容帶有序號，並由節點的私鑰簽章，其他節點只能轉傳，不能竄改
+3. **可靠傳遞**：更新會逐一轉傳給鄰居，沒收到確認就重送。Hello同時帶有資料庫的雜湊值，若和鄰居不同，就互相補齊缺少的部分
+4. **計算路由**：每個節點用同一份資料，執行同樣的[Floyd-Warshall演算法](https://zh.wikipedia.org/zh-tw/Floyd-Warshall算法)，得到相同的轉發表。只有雙方都承認的連線才會使用
+5. **互相連線**：從連線狀態得知其他節點的公鑰和Endpoint之後，就會嘗試直連。無法直連時由其他節點轉發
 
-### Ping
-首先和Super模式一樣，會定期向所有節點廣播`Ping`，TTL=0 所以不會被轉發  
-只會抵達可以直連的節點  
-但是收到Ping以後產生的`Pong`不會回給Super，而是傳給其他所有的節點
+### 單向延遲與時鐘
 
-### Pong
-Pong封包是一種`ControlMsg`，使用**flood廣播**盡量讓每個節點都收到  
-因為是P2P模式，每人都維護自己的 Distance Matrix  
-收到Pong封包的時候，就更新自己的 Distance Matrix  
-更新完以後，就跑[Floyd-Warshall演算法](https://zh.wikipedia.org/zh-tw/Floyd-Warshall算法)更新自己的轉發表
+延遲是單向的：收到的時間減去對方送出的時間。節點的時鐘不需要準確，因為固定的誤差會互相抵銷
 
-### QueryPeer
-是一種`ControlMsg`，使用**flood廣播**盡量讓每個節點都收到  
-剛加入網路的節點會廣播這個封包，要求其他節點提供他們的peer訊息  
-如果收到了`QureyPeer` 封包，就會開始發送 `BoardcastPeer` 封包  
-每個BoardcastPeer只能攜帶一個peer的訊息，所以自己有幾個peer就會發送幾遍
+節點`i`的時鐘誤差為`o(i)`，則從`i`到`j`測得的值是 `延遲 + o(j) - o(i)`  
+把一條路徑上的值加起來，中間節點的誤差全部消去，只剩下 `總延遲 + o(終點) - o(起點)`  
+起點和終點相同的所有路徑，都多了同一個常數，所以最短路徑不變。測得的值可以是負數
 
-### BoardcastPeer
-是一種`ControlMsg`，使用**flood廣播**來發送，盡量讓每個節點都收到  
-裡面包含了 NodeID，PubKey，PSKey，Endpoint，queryID，這五種資料  
-每個節點都**定期**把自己全部的peer廣播一遍，其中queryID填入0  
-但是共同擁有的節點，因為內容都長一樣(NodeID/PubKey等等)，會觸發`ControlMsg`的**Dup檢查**  
-所以流量不會爆炸
+在P2P模式中，這個性質有兩個條件：
+* 所有節點使用同一份資料。這由上述的可靠傳遞來保證
+* 所有測量值對應到同樣的誤差。時鐘若會飄移，新舊資料的誤差就不同。因此變化超過`JitterTolerance`就會重新發布
 
-還有一種情況  
-節點只要收到`QueryPeer`，也會把自己全部的peer廣播發送一遍，而且queryID填入請求者的NodeID  
-因為NodeID不是0了，就不會和前面的定期廣播長一樣，就不會觸發Dup檢查  
-保證新加入的節點能立刻拿到其他所有節點的資訊
+所以P2P模式不需要NTP。`UseNTP`開啟時，時鐘會緩慢修正，不會跳動
 
-收到`BoardcastPeer`時，會先檢查自己有沒有這個Peer，若沒有就新增Peer  
-如果已經有了，再檢查Peer是不是離線。  
-如果已經離線，就用收到的Endpoint覆蓋掉自己原本的Endpoint
+### 信任模式
+
+`TrustMode`     | 說明
+----------------|:-----
+`any_joined`    | 預設值。只要和任一節點建立連線關係，公鑰就會公布到全網，所有節點都會嘗試和它直連
+`listed_only`   | 只和設定檔`Peers`裡面的節點直連。不在列表內的節點仍會出現在路由中，可以經由列表內的節點轉發<br>來自列表外節點的流量預設會丟棄，除非開啟`AcceptUnlisted`
+
+每個節點各自決定自己的信任模式  
+`listed_only`是由本機檢查來源的NodeID。封包在每一段都會解密再加密，所以仍需信任列表內的節點不會偽造來源
+
+### 版本
+
+中版本必須相同，小版本可以不同。例如`v0.4.0`和`v0.4.3`可以互通，但不能和`v0.5.0`互通
+
+### 多個 ISP
+
+`Uplinks`和`Endpoints`的設定方式和[Static Mode](../static_mode/README_zh.md)相同。其他節點的各個ISP的地址會自動得知
 
 ### EdgeNode Config Parameter
 
 <a name="P2P"></a>P2P      | Description
 ------------------------|:-----
 UseP2P                  | 是否啟用P2P模式
-SendPeerInterval        | 廣播BoardcastPeer的間格
-[GraphRecalculateSetting](../super_mode/README_zh.md#GraphRecalculateSetting) | 一些和[Floyd-Warshall演算法](https://zh.wikipedia.org/zh-tw/Floyd-Warshall算法)相關的參數
+TrustMode               | `any_joined`或`listed_only`，見[信任模式](#信任模式)
+AcceptUnlisted          | `listed_only`時，是否接受列表外節點的流量
+[GraphRecalculateSetting](../super_mode/README_zh.md#GraphRecalculateSetting) | 路由計算的參數，見下表
+
+P2P模式下，這些參數的意義如下：
+
+參數                      | Description
+--------------------------|:-----
+SendPingInterval          | 發送Hello的間格(秒)
+PeerAliveTimeout          | 鄰居多久沒回覆，就視為斷線(秒)
+AdditionalCost            | 經過本節點轉發的額外成本(ms)
+DampingFilterRadius       | 延遲取最近`2n+1`次測量的中位數
+SaveNewPeers              | 把找到的節點和地址寫入設定檔
+JitterTolerance           | 延遲變化超過這個值才重新發布(ms)
+JitterToleranceMultiplier | 額外容許的變化。例如1.1代表再容許RTT的10%
+RecalculateCoolDown       | 因延遲變化而重新發布的最短間格(秒)。連線中斷或恢復則立刻發布
+ManualLatency             | 手動指定從本節點出發的延遲(ms)
 
 #### Run example config
 
@@ -133,5 +142,3 @@ P2P模式下，PSK是禁用的。因為n個節點有n(n-1)/2的連線，每個�
 又不像static mode提前設好，peer數固定不再變動  
 也不像super mode，有中心伺服器統一分發
 每對peer要協商出一個PSK有難度，因此我設定禁用PSK了，只用wireguard原本的加密系統
-
-**最後，P2P模式我還沒有大規模測試過，穩定性不知如何。PR is welcome**

@@ -25,7 +25,7 @@ jobs:
       run: |
         cd $GITHUB_WORKSPACE
         tag=$(git describe 2>/dev/null)
-        ver=$(printf 'package main\n\nconst Version = "%s"\n' "$tag")
+        ver=$(printf 'package main\n\nvar Version = "%s"\n' "$tag")
         echo "$ver" > version.go
       shell: bash
     - name: Commit & Push changes

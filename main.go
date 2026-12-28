@@ -18,7 +18,6 @@ import (
 	_ "net/http/pprof"
 
 	"github.com/KusakabeSi/EtherGuard-VPN/gencfg"
-	"github.com/KusakabeSi/EtherGuard-VPN/ipc"
 	"github.com/KusakabeSi/EtherGuard-VPN/path"
 	"github.com/KusakabeSi/EtherGuard-VPN/tap"
 )
@@ -38,7 +37,7 @@ var (
 	mode         = flag.String("mode", "", "Running mode. [super|edge|solve|gencfg]")
 	printExample = flag.Bool("example", false, "Print example config")
 	cfgmode      = flag.String("cfgmode", "", "Running mode for generated config. [none|super|p2p]")
-	bind         = flag.String("bind", "linux", "UDP socket bind mode. [linux|std]\nYou may need std mode if you want to run Etherguard under WSL.")
+	_            = flag.String("bind", "", "Ignored, only kept for old startup scripts")
 	nouapi       = flag.Bool("no-uapi", false, "Disable UAPI\nWith UAPI, you can check etherguard status by \"wg\" command")
 	pprofaddr    = flag.String("pprof", "", "pprof listing address")
 	version      = flag.Bool("version", false, "Show version")
@@ -58,7 +57,7 @@ func main() {
 
 	uapiDir := os.Getenv(ENV_EG_UAPI_DIR)
 	if uapiDir != "" {
-		ipc.SetsocketDirectory(uapiDir)
+		setUAPIDirectory(uapiDir)
 	}
 	nonSecureRand.Seed(time.Now().UnixNano())
 	if *pprofaddr != "" {
@@ -74,9 +73,9 @@ func main() {
 	var err error
 	switch *mode {
 	case "edge":
-		err = Edge(*tconfig, !*nouapi, *printExample, *bind)
+		err = Edge(*tconfig, !*nouapi, *printExample)
 	case "super":
-		err = Super(*tconfig, !*nouapi, *printExample, *bind)
+		err = Super(*tconfig, !*nouapi, *printExample)
 	case "solve":
 		err = path.Solve(*tconfig, *printExample)
 	case "gencfg":
