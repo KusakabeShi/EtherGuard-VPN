@@ -50,8 +50,9 @@ type Device struct {
 	graph          *path.IG
 	l2fib          sync.Map // tap.MacAddress -> IdAndTime
 	LogLevel       mtypes.LoggerInfo
-	mesh           *mesh          // only edges, nil in static mode
-	controlHandler ControlHandler // only supernodes
+	mesh           *mesh                      // only edges, nil in static mode
+	controlHandler ControlHandler             // only supernodes
+	outerAddrs     atomic.Pointer[outerAddrs] // see isOuter
 
 	peerAliveTimeout atomic.Int64 // time.Duration
 	resetInterval    time.Duration

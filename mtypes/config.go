@@ -229,6 +229,7 @@ type P2PInfo struct {
 	UseP2P                  bool                    `yaml:"UseP2P"`
 	TrustMode               string                  `yaml:"TrustMode"`      // TrustAnyJoined (default) or TrustListedOnly
 	AcceptUnlisted          bool                    `yaml:"AcceptUnlisted"` // TrustListedOnly: accept what listed nodes forward from others
+	SkipLocalIP             bool                    `yaml:"SkipLocalIP"`    // don't publish local addresses, and don't use those of others
 	GraphRecalculateSetting GraphRecalculateSetting `yaml:"GraphRecalculateSetting"`
 }
 

@@ -225,7 +225,8 @@ func (g graph) nextHops(ids []mtypes.Vertex) mtypes.NextHopTable {
 // member is a node which belongs to the network: this node, its peers, and whoever they have a connection with.
 type member struct {
 	Peer
-	announced bool // by another node
+	local     []Endpoint // announced by itself
+	announced bool       // by another node
 	hasLinks  bool
 	links     linksBody // all parts
 }
@@ -277,6 +278,11 @@ func members(known []Peer, db map[lsaID]*entry) map[mtypes.Vertex]*member {
 			continue
 		}
 		for _, p := range o.peers {
+			if p.Key == queue[0] {
+				m := found[p.Key]
+				m.local = append(m.local, p.Endpoints...)
+				continue
+			}
 			add(p, queue[0] != known[0].Key)
 		}
 		if len(o.links) > 0 {

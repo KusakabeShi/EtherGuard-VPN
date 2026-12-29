@@ -56,7 +56,7 @@ P2P Mode的[範例配置檔](./)的說明文件
 所有訊息都是`LinkState`控制封包，只在直連的鄰居之間傳送，不會被轉發
 
 1. **Hello**：每隔`SendPingInterval`向鄰居發送一次，對方立刻回覆。用來測量兩個方向的延遲，以及確認鄰居還活著。超過`PeerAliveTimeout`沒回覆，就視為斷線
-2. **連線狀態**：每個節點發布自己的鄰居、延遲，以及鄰居的公鑰和Endpoint。內容帶有序號，並由節點的私鑰簽章，其他節點只能轉傳，不能竄改
+2. **連線狀態**：每個節點發布自己的鄰居、延遲，以及鄰居的公鑰和Endpoint。除非啟用`SkipLocalIP`，也會發布自己的本地地址。內容帶有序號，並由節點的私鑰簽章，其他節點只能轉傳，不能竄改
 3. **可靠傳遞**：更新會逐一轉傳給鄰居，沒收到確認就重送。Hello同時帶有資料庫的雜湊值，若和鄰居不同，就互相補齊缺少的部分
 4. **計算路由**：每個節點用同一份資料，執行同樣的[Floyd-Warshall演算法](https://zh.wikipedia.org/zh-tw/Floyd-Warshall算法)，得到相同的轉發表。只有雙方都承認的連線才會使用
 5. **互相連線**：從連線狀態得知其他節點的公鑰和Endpoint之後，就會嘗試直連。無法直連時由其他節點轉發
@@ -100,6 +100,7 @@ P2P Mode的[範例配置檔](./)的說明文件
 UseP2P                  | 是否啟用P2P模式
 TrustMode               | `any_joined`或`listed_only`，見[信任模式](#信任模式)
 AcceptUnlisted          | `listed_only`時，是否接受列表外節點的流量
+SkipLocalIP             | 不發布自己的本地地址，也不使用其他節點的本地地址<br>同一個內網的節點要靠它直連。只設定了IPv4 Endpoint時，也要靠它找到IPv6。整個VPN的節點都看得到這些地址
 [GraphRecalculateSetting](../super_mode/README_zh.md#GraphRecalculateSetting) | 路由計算的參數，見下表
 
 P2P模式下，這些參數的意義如下：

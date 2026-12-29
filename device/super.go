@@ -10,11 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,9 +26,7 @@ const (
 	maxControlObject   = 1 << 23
 	fastHelloInterval  = time.Second // if there was no answer
 	fastHellos         = 5
-	localAddrsInterval = 10 * time.Second
 	minResolveInterval = 10 * time.Second
-	maxLocalAddrs      = 4 // for each uplink
 )
 
 // superClient is the connection of an edge with all its supernodes. Each of them knows all edges and
@@ -51,11 +47,8 @@ type superClient struct {
 	params  *control.Params
 	report  linkstate.Report
 	local   []control.Endpoint
-	localAt time.Time
 	exited  bool
-
-	gathering atomic.Bool
-	gathered  atomic.Pointer[[]control.Endpoint] // result of localEndpoints
+	addrs   localAddrs[control.Endpoint]
 }
 
 // supernode is what an edge knows about a supernode.
@@ -187,18 +180,11 @@ func (c *superClient) updateReport(now time.Time) {
 	if r.Clock == 0 {
 		return // it has not started yet
 	}
-	if now.Sub(c.localAt) >= localAddrsInterval && c.gathering.CompareAndSwap(false, true) {
-		c.localAt = now
-		go func() { // DNS may be slow
-			list := c.mesh.device.localEndpoints()
-			c.gathered.Store(&list)
-			c.gathering.Store(false)
-		}()
-	}
-	local := c.local
-	if list := c.gathered.Load(); list != nil {
-		local = *list
-	}
+	device := c.mesh.device
+	local := c.addrs.get(now, func() []control.Endpoint {
+		config := &device.EdgeConfig.DynamicRoute.SuperNode
+		return device.localEndpoints(config.AdditionalLocalIP, config.SkipLocalIP, device.superPeers())
+	})
 	if c.report.Clock != 0 && r.Equal(&c.report) && slices.Equal(local, c.local) {
 		return
 	}
@@ -466,69 +452,4 @@ func (m *member) addEndpoints(list []control.Endpoint, own map[netip.Addr]bool, 
 			}
 		}
 	}
-}
-
-// localEndpoints returns the local addresses of this node, for others in the same network.
-func (device *Device) localEndpoints() (list []control.Endpoint) {
-	config := &device.EdgeConfig.DynamicRoute.SuperNode
-	add := func(uplink conn.UplinkID, addr netip.AddrPort) {
-		e := control.Endpoint{Uplink: uplink, Addr: netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port()), Local: true}
-		if !slices.Contains(list, e) {
-			list = append(list, e)
-		}
-	}
-	for _, url := range config.AdditionalLocalIP {
-		found := false
-		for _, ipv6 := range []bool{false, true} {
-			uplink := conn.NewUplinkID(ipv6, 1)
-			if addr, err := resolve(url, uplink); err == nil {
-				add(uplink, addr)
-				found = true
-			}
-		}
-		if !found {
-			device.log.Errorf("AdditionalLocalIP: can't resolve %v", url)
-		}
-	}
-	if config.SkipLocalIP {
-		return
-	}
-	for _, uplink := range device.bind.Uplinks() {
-		port := device.bind.UplinkPort(uplink)
-		if port == 0 {
-			continue
-		}
-		addrs := device.bind.FixedAddrs(uplink)
-		if addrs == nil {
-			addrs = device.usedAddrs(uplink)
-		}
-		for _, addr := range addrs[:min(len(addrs), maxLocalAddrs)] {
-			if !addr.IsLoopback() && !addr.IsLinkLocalUnicast() {
-				add(uplink, netip.AddrPortFrom(addr, port))
-			}
-		}
-	}
-	return
-}
-
-// usedAddrs returns the local addresses that the system chooses for connections with the supernodes.
-func (device *Device) usedAddrs(uplink conn.UplinkID) (addrs []netip.Addr) {
-	for _, peer := range device.superPeers() {
-		for _, link := range peer.getLinks() {
-			if link.Local != uplink || link.dst() == "" {
-				continue
-			}
-			c, err := net.Dial("udp", link.dst())
-			if err != nil {
-				continue
-			}
-			addr := c.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap()
-			c.Close()
-			if !slices.Contains(addrs, addr) {
-				addrs = append(addrs, addr)
-			}
-		}
-	}
-	slices.SortFunc(addrs, netip.Addr.Compare)
-	return
 }

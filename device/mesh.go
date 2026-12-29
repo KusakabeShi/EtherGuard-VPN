@@ -48,6 +48,10 @@ type mesh struct {
 	known  []linkstate.KnownPeer
 	routes mtypes.NextHopTable // from P2P mode, nil if they are not to be used
 	found  map[NoisePublicKey]*foundPeer
+	// addresses of this node
+	local    localAddrs[control.Endpoint]
+	host     localAddrs[netip.Addr] // all addresses of the computer
+	external map[netip.Addr]bool    // seen by others
 }
 
 // foundPeer is the state of the attempts to connect with a peer.
@@ -190,12 +194,20 @@ func (m *mesh) run() {
 			lastNeighbors = now
 			m.connect(now)
 			m.engine.SetNeighbors(m.neighbors())
+			if m.p2p {
+				m.engine.SetEndpoints(m.localEndpoints(now))
+			}
+			m.updateOuterAddrs(now)
 		}
 		m.engine.Tick(now)
 		if m.p2p && now.Sub(lastResult) >= resultInterval {
 			if r := m.engine.Result(); r != nil {
 				lastResult = now
 				m.known = r.Peers
+				m.external = make(map[netip.Addr]bool)
+				for _, e := range r.External {
+					m.external[e.Addr.Addr()] = true
+				}
 				if !m.device.EdgeConfig.DynamicRoute.P2P.GraphRecalculateSetting.StaticMode {
 					m.routes = r.Routes
 				}
@@ -223,6 +235,33 @@ func (m *mesh) setRoutes() {
 		}
 	}
 	m.device.graph.SetNHTable(routes)
+}
+
+// endpoints returns the addresses of a node. What others see is first, unless both nodes are behind the same NAT.
+func (m *mesh) endpoints(k linkstate.KnownPeer) endpoints {
+	slices.SortFunc(k.Endpoints, func(a, b linkstate.Endpoint) int { return a.Addr.Compare(b.Addr) })
+	lists := [][]linkstate.Endpoint{k.Endpoints, k.Local}
+	if m.device.EdgeConfig.DynamicRoute.P2P.SkipLocalIP {
+		lists = lists[:1]
+	} else if slices.ContainsFunc(k.Endpoints, func(e linkstate.Endpoint) bool { return m.external[e.Addr.Addr()] }) {
+		slices.Reverse(lists)
+	}
+	addrs := make(endpoints)
+	for _, list := range lists {
+		for _, e := range list {
+			addrs.add(e.Uplink, e.Addr)
+		}
+	}
+	return addrs
+}
+
+func (m *mesh) localEndpoints(now time.Time) (list []linkstate.Endpoint) {
+	for _, e := range m.local.get(now, func() []control.Endpoint {
+		return m.device.localEndpoints(nil, m.device.EdgeConfig.DynamicRoute.P2P.SkipLocalIP, m.device.edgePeers())
+	}) {
+		list = append(list, linkstate.Endpoint{Uplink: e.Uplink, Addr: e.Addr})
+	}
+	return
 }
 
 func (m *mesh) neighbors() (list []linkstate.Peer) {
@@ -282,14 +321,7 @@ func (m *mesh) connect(now time.Time) {
 			}
 			f.automatic = true
 		}
-		addrs := make(endpoints)
-		for _, e := range k.Endpoints {
-			addrs.add(e.Uplink, e.Addr)
-		}
-		for _, list := range addrs {
-			slices.SortFunc(list, netip.AddrPort.Compare)
-		}
-		m.try(f, peer, addrs, now)
+		m.try(f, peer, m.endpoints(k), now)
 	}
 	if !m.p2p || superDecides {
 		return
