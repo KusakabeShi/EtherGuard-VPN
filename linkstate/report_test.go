@@ -6,9 +6,13 @@
 package linkstate
 
 import (
+	"net/netip"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/KusakabeSi/EtherGuard-VPN/conn"
 	"github.com/KusakabeSi/EtherGuard-VPN/mtypes"
 )
 
@@ -107,5 +111,72 @@ func TestSlowHandshake(t *testing.T) {
 		if len(a.Report().Links) != 1 || len(b.Report().Links) != 1 {
 			t.Errorf("measure only %v: not connected", measureOnly)
 		}
+	}
+}
+
+// A node publishes its own addresses, also those that nobody uses.
+func TestOwnEndpoints(t *testing.T) {
+	w := newNetwork(t, 1)
+	for i := mtypes.Vertex(1); i <= 3; i++ {
+		w.add(i, 0, 0)
+	}
+	w.link(1, 2, time.Millisecond, time.Millisecond)
+	w.link(2, 3, time.Millisecond, time.Millisecond)
+	w.connect()
+	endpoint := func(ipv6 bool, addr string) Endpoint {
+		return Endpoint{conn.NewUplinkID(ipv6, 1), netip.MustParseAddrPort(addr)}
+	}
+	seen, local := endpoint(false, "192.0.2.1:3001"), endpoint(true, "[2001:db8::1]:3001")
+	w.nodes[2].SetNeighbors([]Peer{{ID: 1, Key: w.nodes[1].Public, Endpoints: []Endpoint{seen}}, {ID: 3, Key: w.nodes[3].Public}})
+	external := make(map[mtypes.Vertex][]Endpoint)
+	refresh := func() {
+		w.run(10 * time.Second)
+		for id, n := range w.nodes {
+			n.changed = true
+			r := n.Result()
+			n.routes, n.peers, external[id] = r.Routes, r.Peers, r.External
+		}
+	}
+	run := func() KnownPeer {
+		t.Helper()
+		refresh()
+		for _, p := range w.nodes[3].peers {
+			if p.ID == 1 {
+				return p
+			}
+		}
+		t.Fatal("3 doesn't know 1")
+		return KnownPeer{}
+	}
+
+	w.nodes[1].SetEndpoints([]Endpoint{local})
+	if p := run(); !p.Announced || !reflect.DeepEqual(p.Endpoints, []Endpoint{seen}) || !reflect.DeepEqual(p.Local, []Endpoint{local}) {
+		t.Errorf("3 knows %+v", p)
+	}
+	if !reflect.DeepEqual(external[1], []Endpoint{seen}) || len(external[2]) != 0 {
+		t.Errorf("external addresses: %v", external)
+	}
+	local = endpoint(true, "[2001:db8::2]:3001")
+	w.nodes[1].SetEndpoints([]Endpoint{local})
+	if p := run(); !reflect.DeepEqual(p.Local, []Endpoint{local}) {
+		t.Errorf("after a change, 3 knows %+v", p)
+	}
+	w.nodes[1].SetEndpoints(nil)
+	if p := run(); len(p.Local) != 0 || len(p.Endpoints) != 1 {
+		t.Errorf("3 still knows %+v", p)
+	}
+
+	// A node isn't announced only because it says so itself.
+	w.nodes[1].SetEndpoints([]Endpoint{local})
+	run()
+	w.unlink(1, 2)
+	w.connect()
+	w.run(30 * time.Second)
+	w.nodes[2].SetNeighbors([]Peer{{ID: 1, Key: w.nodes[1].Public}, {ID: 3, Key: w.nodes[3].Public}})
+	refresh()
+	if i := slices.IndexFunc(w.nodes[2].peers, func(p KnownPeer) bool { return p.ID == 1 }); i < 0 {
+		t.Error("2 doesn't know its peer 1")
+	} else if p := w.nodes[2].peers[i]; p.Announced || !reflect.DeepEqual(p.Local, []Endpoint{local}) {
+		t.Errorf("2 knows %+v", p)
 	}
 }

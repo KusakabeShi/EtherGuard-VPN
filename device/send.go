@@ -165,6 +165,9 @@ func (device *Device) routineReadFromTAP() {
 			}
 			continue
 		}
+		if device.isOuter(buf[packetOffset+path.EgHeaderLen : packetOffset+path.EgHeaderLen+size]) {
+			continue
+		}
 
 		packet := buf[packetOffset : packetOffset+path.EgHeaderLen+size]
 		dst_nodeID := mtypes.NodeID_Broadcast

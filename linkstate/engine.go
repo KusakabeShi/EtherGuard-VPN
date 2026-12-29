@@ -97,7 +97,8 @@ type Engine struct {
 	own        map[lsaID]*ownLSA
 	hash       uint64 // of db, if hashValid
 	hashValid  bool
-	changed    bool // db or neighbors
+	endpoints  []Endpoint // own ones
+	changed    bool       // db or neighbors
 	published  time.Time
 	report     Report
 	stored     time.Time // last change of db
@@ -222,6 +223,13 @@ func (e *Engine) SetNeighbors(peers []Peer) {
 			e.changed = true
 		}
 	}
+}
+
+// SetEndpoints sets the addresses of this node which are published in addition to those that its neighbors see.
+func (e *Engine) SetEndpoints(list []Endpoint) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.endpoints = list[:min(len(list), maxPeerEndpoints)]
 }
 
 // Tick has to be called several times per second.
@@ -508,6 +516,11 @@ func (e *Engine) publish(now time.Time) {
 		byID[n.ID] = n
 	}
 	size, count := 0, 0
+	if len(e.endpoints) > 0 {
+		self := Peer{ID: e.Node, Key: e.Public, Endpoints: e.endpoints}
+		peers.peers = append(peers.peers, self)
+		size = len(appendPeer(nil, self))
+	}
 	for _, k := range e.report.Links {
 		n := byID[k.To]
 		if n == nil || !n.synced {
@@ -844,10 +857,13 @@ type Result struct {
 	// Peers are the nodes this node may connect to. Announced is false if no other node has a
 	// connection with it.
 	Peers []KnownPeer
+	// External are the addresses of this node which others see.
+	External []Endpoint
 }
 
 type KnownPeer struct {
 	Peer
+	Local     []Endpoint // what the node itself says
 	Announced bool
 }
 
@@ -873,7 +889,9 @@ func (e *Engine) Result() *Result {
 	res := &Result{Routes: routes(nodes)}
 	for _, m := range nodes {
 		if m.ID != e.Node {
-			res.Peers = append(res.Peers, KnownPeer{m.Peer, m.announced})
+			res.Peers = append(res.Peers, KnownPeer{m.Peer, m.local, m.announced})
+		} else {
+			res.External = m.Endpoints
 		}
 	}
 	return res

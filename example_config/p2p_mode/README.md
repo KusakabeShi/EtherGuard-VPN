@@ -55,7 +55,7 @@ you can turn off unnecessary logs to increase performance after it works.
 All messages are `LinkState` control packets between directly connected neighbors. They are never forwarded.
 
 1. **Hello**: sent to every neighbor each `SendPingInterval`, and answered at once. It measures the latency of both directions and shows that the neighbor is alive. Without an answer for `PeerAliveTimeout` the connection is regarded as lost.
-2. **Link state**: every node publishes its neighbors, the latencies, and the public keys and endpoints of the neighbors. This has a sequence number and is signed with the private key of the node. Others can pass it on, but can't change it.
+2. **Link state**: every node publishes its neighbors, the latencies, and the public keys and endpoints of the neighbors. It also publishes its own local addresses, unless `SkipLocalIP` is enabled. This has a sequence number and is signed with the private key of the node. Others can pass it on, but can't change it.
 3. **Reliable delivery**: updates are passed on from neighbor to neighbor, and repeated until they are acknowledged. Each hello also has a hash of the database. If it differs, the neighbors exchange what is missing.
 4. **Routes**: every node runs the same [Floyd-Warshall algorithm](https://en.wikipedia.org/wiki/Floyd–Warshall_algorithm) with the same data, so all get the same table. A link is only used if both ends confirm it.
 5. **Connections**: a node tries to connect with the others as soon as it has learned their public keys and endpoints. If that isn't possible, other nodes forward the traffic.
@@ -99,6 +99,7 @@ The minor version has to be the same, the patch version may differ. `v0.4.0` wor
 UseP2P                  | Enable P2P mode
 TrustMode               | `any_joined` or `listed_only`, see [Trust modes](#trust-modes)
 AcceptUnlisted          | Accept traffic from unlisted nodes with `listed_only`
+SkipLocalIP             | Do not publish the local addresses of this node, and do not use those of others.<br>Local addresses are necessary for direct connections inside of a LAN, and to find IPv6 if only IPv4 endpoints are configured. All nodes of the VPN can see them.
 [GraphRecalculateSetting](../super_mode/README.md#GraphRecalculateSetting) | Parameters for the routes, see below
 
 In P2P mode these parameters have the following meaning:
